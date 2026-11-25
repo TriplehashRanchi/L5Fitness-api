@@ -121,6 +121,12 @@ function chatFromDietitian(memberId, dietitian, text) {
   });
 }
 
+/** To a dietitian: the admin wrote to them. */
+function chatFromAdmin(dietitianId, admin, text) {
+  if (!chatDue(`admin-to:${dietitianId}`)) return;
+  void tell(dietitianId, { title: 'The admin sent a message', body: preview(text), screen: 'diet', sender: fromAdmin(admin) });
+}
+
 /** To a dietitian: one of their clients wrote in the chat. */
 function chatFromMember(dietitianId, member, text) {
   if (!dietitianId || !chatDue(`to-dietitian:${member.id}`)) return;
@@ -132,4 +138,15 @@ function chatFromMember(dietitianId, member, text) {
   });
 }
 
-module.exports = { assigned, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember };
+/** To a member: the admin decided on (or paid) their prize claim. */
+function claimDecided(memberId, status, prize, admin) {
+  const words = {
+    approved: ['Your prize claim is approved', `Well done! Your ${prize} will be sent to the account you gave.`],
+    paid: ['Your prize has been paid', `${prize} has been sent to you. Congratulations on finishing the challenge!`],
+    rejected: ['Your prize claim needs another look', 'Open the app to see why, fix it and send it again.'],
+  }[status];
+  if (!words) return;
+  void tell(memberId, { title: words[0], body: words[1], screen: 'home', sender: fromAdmin(admin) });
+}
+
+module.exports = { claimDecided, assigned, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };

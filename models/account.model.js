@@ -7,6 +7,9 @@ const db = require('../services/db');
 async function deleteAllData(userId) {
   return db.transaction(async (client) => {
     const { rows } = await client.query('select object_key from uploads where user_id = $1', [userId]);
+    // The prize claim first: it points at the member's photos, which go next.
+    await client.query('delete from challenge_claims where member_id = $1', [userId]);
+    await client.query('delete from challenge_entries where member_id = $1', [userId]);
     for (const table of ['meals', 'water_logs', 'workout_logs', 'class_bookings', 'uploads', 'profiles', 'weight_logs', 'body_profiles', 'step_logs', 'members']) {
       await client.query(`delete from ${table} where user_id = $1`, [userId]);
     }

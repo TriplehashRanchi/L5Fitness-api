@@ -8,6 +8,7 @@ const targetsModel = require('../models/targets.model');
 const storage = require('../services/storage');
 const { forget } = require('../middleware/require-auth');
 const { withPhotoUrl } = require('./fitness.controller');
+const realtime = require('../services/realtime');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, dayToMs, DAY_MS } = require('./validate');
 
@@ -141,6 +142,7 @@ async function removeMeal(req, res) {
 async function deleteAccountData(req, res) {
   const keys = await account.deleteAllData(req.user.id);
   forget(req.user.id);
+  realtime.kick(req.user.id);
   let failed = 0;
   for (const key of keys) {
     try {

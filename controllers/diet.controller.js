@@ -194,4 +194,88 @@ async function removeTraining(req, res) {
   res.status(204).end();
 }
 
-module.exports = { canManage, requireClient, acceptClient, getTraining, saveTraining, removeTraining, getMyDiet, markDone, markUndone, listClients, clientDetail, clientPlan, addItem, removeItem, copyDay };
+// ── One plan for many clients and days ────────────────────────────────────────────────────────
+
+const BULK_MAX_CLIENTS = 100;
+const BULK_MAX_DAYS = 31;
+const BULK_MAX_MEALS = 12;
+/** Clients × days × (meals + workout): enough for a month of a full diet for a dozen clients, and no more. */
+const BULK_MAX_WORK = 1500;
+
+/** One meal, checked the same way as when it is added by hand. */
+function readMeal(m, at) {
+  if (!SLOTS.includes(m?.mealSlot)) throw new HttpError(400, 'INVALID_MEAL_SLOT', `Meal ${at}: choose a meal slot.`);
+  const title = typeof m.title === 'string' ? m.title.trim() : '';
+  if (title.length < 1 || title.length > 100) throw new HttpError(400, 'INVALID_TITLE', `Meal ${at}: give it a title of up to 100 characters.`);
+  const details = typeof m.details === 'string' && m.details.trim() ? m.details.trim() : null;
+  if (details && details.length > 300) throw new HttpError(400, 'TEXT_TOO_LONG', `Meal ${at}: keep the details under 300 characters.`);
+  const calories = m.calories == null || m.calories === '' ? null : readInt(m.calories, 'calories', 0, 3000);
+  return { mealSlot: m.mealSlot, title, details, calories };
+}
+
+/** One workout, checked the same way as when it is saved by hand. */
+function readWorkout(w) {
+  const title = typeof w?.title === 'string' ? w.title.trim() : '';
+  const instructions = typeof w?.instructions === 'string' ? w.instructions.trim() : '';
+  if (!title || title.length > 80) throw new HttpError(400, 'INVALID_TITLE', 'Enter a workout title of up to 80 characters.');
+  if (!instructions || instructions.length > 4000) throw new HttpError(400, 'INVALID_INSTRUCTIONS', 'Add exercises, sets, reps and notes (up to 4000 characters).');
+  return { title, instructions, durationMin: readInt(w.durationMin, 'durationMin', 1, 600), kcal: w.kcal == null ? 0 : readInt(w.kcal, 'kcal', 0, 5000) };
+}
+
+/**
+ * POST /dietitian/plans/bulk { clientIds, days, meals?, workout? }
+ * Gives the same meals and/or workout to every listed client on every listed day. Each client is handled
+ * on its own and a day that is already full is skipped for that client only, so one problem never stops the
+ * rest. Answers with one line per client. A client gets one notification, not one per item.
+ */
+async function bulkPlan(req, res) {
+  const b = req.body ?? {};
+  const ids = [...new Set(Array.isArray(b.clientIds) ? b.clientIds.filter((x) => typeof x === 'string' && x) : [])];
+  if (ids.length < 1 || ids.length > BULK_MAX_CLIENTS) throw new HttpError(400, 'INVALID_CLIENTS', `Choose 1 to ${BULK_MAX_CLIENTS} clients.`);
+  const days = [...new Set((Array.isArray(b.days) ? b.days : []).map((d) => readPlanDay(d, 'day')))].sort();
+  if (days.length < 1 || days.length > BULK_MAX_DAYS) throw new HttpError(400, 'INVALID_DAYS', `Choose 1 to ${BULK_MAX_DAYS} days.`);
+  const meals = (Array.isArray(b.meals) ? b.meals : []).map((m, i) => readMeal(m, i + 1));
+  if (meals.length > BULK_MAX_MEALS) throw new HttpError(400, 'TOO_MANY_MEALS', `Add up to ${BULK_MAX_MEALS} meals at a time.`);
+  const workout = b.workout ? readWorkout(b.workout) : null;
+  if (!meals.length && !workout) throw new HttpError(400, 'NOTHING_TO_ADD', 'Add at least one meal or a workout.');
+  if (ids.length * days.length * (meals.length + (workout ? 1 : 0)) > BULK_MAX_WORK)
+    throw new HttpError(400, 'TOO_MUCH', 'That is too much for one go. Use fewer clients, days or meals.');
+
+  const by = { id: req.user.id, name: req.user.name };
+  const results = [];
+  for (const id of ids) {
+    const line = { clientId: id, ok: true, meals: 0, workouts: 0, skipped: [] };
+    try {
+      if (!(await canManage(req, id))) {
+        results.push({ ...line, ok: false, error: 'Not one of your clients.' });
+        continue;
+      }
+      for (const day of days) {
+        if (meals.length) {
+          if ((await diet.countForDay(id, day)) + meals.length > MAX_ITEMS_PER_DAY) {
+            line.skipped.push({ day, reason: `That day already has too many items (the limit is ${MAX_ITEMS_PER_DAY}).` });
+          } else {
+            for (const m of meals) await diet.createItem({ memberId: id, day, ...m, createdBy: req.user.id });
+            line.meals += meals.length;
+          }
+        }
+        if (workout) {
+          await coaching.saveTraining({ memberId: id, day, ...workout, createdBy: req.user.id });
+          line.workouts += 1;
+        }
+      }
+      if (line.meals) notifyMember.dietUpdated(id, by);
+      if (line.workouts) notifyMember.trainingUpdated(id, by, workout.title);
+      // Nothing at all was added: say so rather than pretend it worked.
+      if (!line.meals && !line.workouts) line.ok = false;
+    } catch (err) {
+      console.error('[plans] bulk plan failed for one client:', err.message);
+      line.ok = false;
+      line.error = 'Something went wrong for this client.';
+    }
+    results.push(line);
+  }
+  res.json({ results });
+}
+
+module.exports = { bulkPlan, canManage, requireClient, acceptClient, getTraining, saveTraining, removeTraining, getMyDiet, markDone, markUndone, listClients, clientDetail, clientPlan, addItem, removeItem, copyDay };

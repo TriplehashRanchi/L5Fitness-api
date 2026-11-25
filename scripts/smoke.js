@@ -131,8 +131,8 @@ async function main() {
   check('create upload without token → 401', noAuth.status === 401);
   const badType = await api('POST', '/uploads', { token, body: { contentType: 'application/x-msdownload', size: 10 } });
   check('unsupported file type → 400', badType.status === 400, badType.body?.error?.code);
-  const tooBig = await api('POST', '/uploads', { token, body: { contentType: 'image/png', size: 11 * 1024 * 1024 } });
-  check('file over 10 MB → 413', tooBig.status === 413, tooBig.body?.error?.code);
+  const tooBig = await api('POST', '/uploads', { token, body: { contentType: 'image/png', size: 21 * 1024 * 1024 } });
+  check('file over 20 MB → 413', tooBig.status === 413, tooBig.body?.error?.code);
 
   const created = await api('POST', '/uploads', { token, body: { contentType: 'image/png', size: PNG.length } });
   check('create upload → 201 with signed URL', created.status === 201 && !!created.body?.uploadUrl, created.body?.upload?.key);

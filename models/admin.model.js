@@ -1,4 +1,5 @@
 const db = require('../services/db');
+const env = require('../config/env');
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────────────────────
 
@@ -19,6 +20,70 @@ async function overview() {
           where i.plan_day between current_date - 6 and current_date) as "done7"`
   );
   return rows[0];
+}
+
+/**
+ * What the dashboard draws around those totals, all from real records:
+ *   compare       the same "new" and "active" counts for the 7 days before, for the up/down arrows
+ *   growth        one row per day for the last 30 days: how many members there were, and how many joined
+ *   recentMembers the latest people to join
+ *   todayClasses  today's classes (in the gym's time zone) with how many places are booked
+ *   pendingClaims prize claims waiting for the admin
+ *   heat          workouts logged per day, last 12 weeks
+ *   goals         how many members want to lose, keep or gain weight
+ *   topMembers    the 3 with the most workouts this week
+ *   dietitianLoad clients per dietitian
+ */
+async function dashboard() {
+  const zone = env.gymTimeZone;
+  const [compare, growth, recent, classes, claims, heat, goals, top, load] = await Promise.all([
+    db.query(
+      `select
+         (select count(*)::int from members where role = 'member'
+            and created_at >= now() - interval '14 days' and created_at < now() - interval '7 days') as "newMembersPrev7",
+         (select count(distinct user_id)::int from workout_logs
+            where local_day between current_date - 13 and current_date - 7) as "activeMembersPrev7"`),
+    db.query(
+      `with days as (select generate_series((now() at time zone $1)::date - 29, (now() at time zone $1)::date, interval '1 day')::date as day)
+       select d.day::text as day,
+         (select count(*)::int from members m where m.role = 'member' and (m.created_at at time zone $1)::date <= d.day) as total,
+         (select count(*)::int from members m where m.role = 'member' and (m.created_at at time zone $1)::date = d.day) as joined
+       from days d order by d.day`, [zone]),
+    db.query(
+      `select m.user_id as id, m.name, m.email, m.image, m.created_at as "joinedAt",
+              (b.user_id is not null) as "setupDone",
+              (select d.name from client_assignments a join members d on d.user_id = a.dietitian_id where a.member_id = m.user_id limit 1) as "dietitianName"
+       from members m left join body_profiles b on b.user_id = m.user_id
+       where m.role = 'member' order by m.created_at desc limit 4`),
+    db.query(
+      `select s.id, s.name, s.trainer, to_char(s.start_time, 'HH24:MI') as "startTime", s.duration_min as "durationMin", s.capacity,
+              (select count(*)::int from class_bookings b where b.slot_id = s.id and b.class_date = (now() at time zone $1)::date) as booked
+       from class_slots s
+       where s.is_active and extract(dow from (now() at time zone $1))::int = any(s.weekdays)
+       order by s.start_time limit 6`, [zone]),
+    db.query(`select count(*)::int as n from challenge_claims where status = 'pending'`),
+    // Workouts logged per day over the last 12 weeks, for the activity heat map.
+    db.query(
+      `select local_day::text as day, count(*)::int as n from workout_logs
+       where local_day >= (now() at time zone $1)::date - 83 group by local_day`, [zone]),
+    // What the members who finished setup want to do: lose, keep or gain weight.
+    db.query(`select b.goal, count(*)::int as n from body_profiles b join members m on m.user_id = b.user_id where m.role = 'member' group by b.goal`),
+    // The members who logged the most workouts in the last 7 days.
+    db.query(
+      `select m.user_id as id, m.name, m.email, m.image, count(*)::int as workouts
+       from workout_logs w join members m on m.user_id = w.user_id::text
+       where w.local_day >= (now() at time zone $1)::date - 6 and m.role = 'member'
+       group by m.user_id, m.name, m.email, m.image order by workouts desc, lower(m.name) limit 3`, [zone]),
+    // How many clients each dietitian has.
+    db.query(
+      `select d.user_id as id, d.name, d.email, d.image, d.disabled,
+              (select count(*)::int from client_assignments a where a.dietitian_id = d.user_id) as clients
+       from members d where d.role = 'dietitian' order by clients desc, lower(d.name) limit 6`),
+  ]);
+  return {
+    compare: compare.rows[0], growth: growth.rows, recentMembers: recent.rows, todayClasses: classes.rows, pendingClaims: claims.rows[0].n,
+    heat: heat.rows, goals: goals.rows, topMembers: top.rows, dietitianLoad: load.rows,
+  };
 }
 
 // ── Search ────────────────────────────────────────────────────────────────────────────────────
@@ -335,7 +400,7 @@ async function setClassActive(id, active) {
 
 module.exports = {
   bulkAssign, handOver, clientCount,
-  overview, search, listDietitians, inviteDietitian, removeInvite, demoteDietitian, setDisabled,
+  overview, dashboard, search, listDietitians, inviteDietitian, removeInvite, demoteDietitian, setDisabled,
   listMembers, setAssignment,
   listWorkouts, getWorkout, categories, createCategory, createWorkout, updateWorkout, setWorkoutActive,
   weeklyPlan, setPlanDay, listClasses, createClass, updateClass, setClassActive,

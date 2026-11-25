@@ -5,6 +5,7 @@ const members = require('../models/member.model');
 const coaching = require('../models/coaching.model');
 const { HttpError } = require('../middleware/errors');
 const notifyMember = require('../services/notify-member');
+const realtime = require('../services/realtime');
 const { isUuid, readInt } = require('./validate');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -36,7 +37,8 @@ const uuidParam = (req, what) => {
 // ── Dashboard ─────────────────────────────────────────────────────────────────────────────────
 
 async function overview(req, res) {
-  res.json({ overview: await admin.overview() });
+  const [overview, more] = await Promise.all([admin.overview(), admin.dashboard()]);
+  res.json({ overview, ...more });
 }
 
 /** GET /admin/search?q=: a few members, dietitians, workouts and classes that match. Needs 2 letters or more. */
@@ -83,6 +85,8 @@ async function removeDietitian(req, res) {
     notifyMember.clientsAssigned(to, moved, null, { id: req.user.id, role: 'admin', name: 'Admin' });
   }
   if (!(await admin.demoteDietitian(id))) throw new HttpError(404, 'DIETITIAN_NOT_FOUND', 'Dietitian not found.');
+  // No longer a dietitian: their open chats close now, not when their sign-in runs out.
+  realtime.kick(id);
   res.status(204).end();
 }
 
@@ -98,6 +102,8 @@ async function bulkAssign(req, res) {
   if (!result) throw new HttpError(400, 'DIETITIAN_NOT_AVAILABLE', 'That dietitian does not exist or is disabled.');
   const who = await members.get(dietitianId);
   const by = { id: req.user.id, role: 'admin', name: 'Admin' };
+  // A member's chat belongs to them and their dietitian: a change of dietitian empties the live rooms.
+  for (const memberId of new Set(memberIds)) void realtime.resetMember(memberId);
   for (const memberId of new Set(memberIds)) notifyMember.assigned(memberId, who?.name, by);
   notifyMember.clientsAssigned(dietitianId, result.assigned, null, by);
   res.json({ dietitianId, ...result });
@@ -108,6 +114,7 @@ async function updateDietitian(req, res) {
   const disabled = flag(req.body?.disabled, 'disabled');
   if (disabled === undefined) throw new HttpError(400, 'NOTHING_TO_UPDATE', 'Send "disabled": true or false.');
   if (!(await admin.setDisabled(req.params.id, disabled))) throw new HttpError(404, 'DIETITIAN_NOT_FOUND', 'Dietitian not found.');
+  if (disabled) realtime.kick(req.params.id);
   res.json({ id: req.params.id, disabled });
 }
 
@@ -133,6 +140,7 @@ async function setAssignment(req, res) {
   const result = await admin.setAssignment(req.params.id, dietitianId, req.user.id);
   if (result === 'no-member') throw new HttpError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
   if (result === 'no-dietitian') throw new HttpError(400, 'DIETITIAN_NOT_AVAILABLE', 'That dietitian does not exist or is disabled.');
+  void realtime.resetMember(req.params.id);
   if (dietitianId && dietitianId !== before) {
     const [who, member] = await Promise.all([members.get(dietitianId), members.get(req.params.id)]);
     const by = { id: req.user.id, role: 'admin', name: 'Admin' };

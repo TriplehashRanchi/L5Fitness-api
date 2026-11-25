@@ -12,6 +12,8 @@ const adminController = require('../controllers/admin.controller');
 const notify = require('../controllers/notification.controller');
 const coach = require('../controllers/coach.controller');
 const chat = require('../controllers/chat.controller');
+const challengeController = require('../controllers/challenge.controller');
+const ai = require('../controllers/ai.controller');
 const { requireAuth, requireDietitian, requireAdmin } = require('../middleware/require-auth');
 const { adminLoginLimiter } = require('../middleware/rate-limit');
 
@@ -60,6 +62,15 @@ router.delete('/diet/items/:id/done', dietController.markUndone);
 router.get('/chat', chat.myChat);
 router.post('/chat', chat.sendMine);
 
+// The AI coach: answers anything, knowing the member's plan. On only when ANTHROPIC_API_KEY is set.
+router.get('/ai/status', ai.status);
+router.post('/ai/chat', ai.chat);
+
+// The 90-day challenge and its prize claim
+router.get('/challenge', challengeController.mine);
+router.post('/challenge/start', challengeController.start);
+router.post('/challenge/claim', challengeController.claim);
+
 // Home screen: plan, today's stats, weekly streak, programs and today's classes in one call
 router.get('/home', fitness.home);
 router.put('/me/steps', coach.saveSteps);
@@ -81,6 +92,9 @@ router.post('/notifications/read', notify.markRead);
 router.use('/dietitian', requireDietitian);
 router.get('/dietitian/clients', dietController.listClients);
 router.get('/dietitian/chat/unread', chat.unread);
+router.get('/dietitian/chats', chat.inbox);
+router.get('/dietitian/admin-chat', chat.adminChat);
+router.post('/dietitian/admin-chat', chat.sendToAdmin);
 router.get('/dietitian/clients/:id/chat', chat.clientChat);
 router.post('/dietitian/clients/:id/chat', chat.sendToClient);
 router.post('/dietitian/clients/:id/accept', dietController.acceptClient);
@@ -93,6 +107,7 @@ router.get('/dietitian/clients/:id/targets', coach.getTargets);
 router.put('/dietitian/clients/:id/targets', coach.saveTargets);
 router.get('/dietitian/clients/:id/day', coach.clientDay);
 router.get('/dietitian/clients/:id/week', coach.clientWeek);
+router.post('/dietitian/plans/bulk', dietController.bulkPlan);
 router.post('/dietitian/clients/:id/plan', dietController.addItem);
 router.post('/dietitian/clients/:id/plan/copy', dietController.copyDay);
 router.delete('/dietitian/plan-items/:id', dietController.removeItem);
@@ -100,6 +115,11 @@ router.delete('/dietitian/plan-items/:id', dietController.removeItem);
 // Admin: the one admin manages dietitians, assignments and the gym's catalog
 router.use('/admin', requireAdmin);
 router.get('/admin/overview', adminController.overview);
+router.get('/admin/chats', chat.staffChats);
+router.get('/admin/chats/:dietitianId', chat.staffChat);
+router.post('/admin/chats/:dietitianId', chat.sendToDietitian);
+router.get('/admin/claims', challengeController.listClaims);
+router.patch('/admin/claims/:id', challengeController.decideClaim);
 router.get('/admin/search', adminController.search);
 router.get('/admin/dietitians', adminController.listDietitians);
 router.post('/admin/dietitians', adminController.inviteDietitian);

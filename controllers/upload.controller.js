@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const uploads = require('../models/upload.model');
 const storage = require('../services/storage');
 const { HttpError } = require('../middleware/errors');
+const challenge = require('../models/challenge.model');
 
 const ALLOWED_TYPES = {
   'image/jpeg': 'jpg',
@@ -17,7 +18,8 @@ const ALLOWED_TYPES = {
   'image/webp': 'webp',
   'image/heic': 'heic',
 };
-const MAX_SIZE = 10 * 1024 * 1024; // 10 MB
+// 20 MB: the app sends camera photos as taken (shrinking them on the phone made Android close the app).
+const MAX_SIZE = 20 * 1024 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function loadOwned(req) {
@@ -35,7 +37,7 @@ async function create(req, res) {
   const size = req.body?.size;
   if (!Number.isInteger(size) || size <= 0)
     throw new HttpError(400, 'INVALID_SIZE', 'File size is missing.');
-  if (size > MAX_SIZE) throw new HttpError(413, 'FILE_TOO_LARGE', 'The file is larger than 10 MB.');
+  if (size > MAX_SIZE) throw new HttpError(413, 'FILE_TOO_LARGE', 'The file is larger than 20 MB.');
 
   // The key is generated here, never taken from the client, and always sits in the user's folder.
   const key = `users/${req.user.id}/${crypto.randomUUID()}.${extension}`;
@@ -70,6 +72,8 @@ async function list(req, res) {
 
 async function remove(req, res) {
   const upload = await loadOwned(req);
+  // A proof photo of a prize claim stays for as long as the claim does.
+  if (await challenge.usesUpload(upload.id)) throw new HttpError(409, 'IN_USE', 'This photo is part of your prize claim and cannot be deleted.');
   // Delete the file first: if that fails the row stays and the delete can be retried.
   await storage.remove(upload.key);
   await uploads.remove(upload.id, req.user.id);

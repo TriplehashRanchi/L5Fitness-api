@@ -2,6 +2,7 @@
 const db = require('../services/db');
 const profiles = require('../models/body-profile.model');
 const members = require('../models/member.model');
+const realtime = require('../services/realtime');
 const { HttpError } = require('../middleware/errors');
 const { readDay, readToday } = require('./validate');
 
@@ -92,6 +93,8 @@ async function saveProfile(req, res) {
     },
     day
   );
+  // Sharing switched off (or on): whoever sits in this member's chat is asked again whether they may.
+  void realtime.resetMember(req.user.id);
   res.json({ completed: true, profile: withAge(profile), weightHistory: await profiles.weightHistory(req.user.id) });
 }
 

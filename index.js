@@ -9,7 +9,6 @@ const { apiLimiter } = require('./middleware/rate-limit');
 const { notFound, errorHandler } = require('./middleware/errors');
 const adminSession = require('./services/admin-session');
 const realtime = require('./services/realtime');
-const { canManage } = require('./controllers/diet.controller');
 
 const app = express();
 
@@ -44,7 +43,7 @@ const server = app.listen(env.port, () => {
 });
 
 // Live chat (Socket.IO) shares the API's port; it answers /socket.io itself, before Express.
-realtime.attach(server, { canManage });
+realtime.attach(server);
 
 // Finish in-flight requests and close database connections on stop / redeploy.
 function shutdown(signal) {
