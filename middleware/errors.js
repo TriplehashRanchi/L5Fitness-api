@@ -1,3 +1,5 @@
+const { fromRequest, translate } = require('../services/language');
+
 /** An error with an HTTP status, a stable machine code, and a message safe to show to users. */
 class HttpError extends Error {
   constructor(status, code, message) {
@@ -7,25 +9,29 @@ class HttpError extends Error {
   }
 }
 
+/** Every error is written out here, with its message in the app's language. The code never changes. */
+const sendError = (req, res, status, code, message) =>
+  res.status(status).json({ error: { code, message: translate(fromRequest(req), message) } });
+
 function notFound(req, res) {
-  res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Not found.' } });
+  sendError(req, res, 404, 'NOT_FOUND', 'Not found.');
 }
 
 // Express recognises an error handler by its four arguments.
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
   if (err instanceof HttpError) {
-    return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+    return sendError(req, res, err.status, err.code, err.message);
   }
   if (err.type === 'entity.parse.failed') {
-    return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON.' } });
+    return sendError(req, res, 400, 'INVALID_JSON', 'Request body is not valid JSON.');
   }
   if (err.type === 'entity.too.large') {
-    return res.status(413).json({ error: { code: 'BODY_TOO_LARGE', message: 'Request body is too large.' } });
+    return sendError(req, res, 413, 'BODY_TOO_LARGE', 'Request body is too large.');
   }
   // Unknown failure: log the detail, never send it to the client.
   console.error(`[error] ${req.method} ${req.path}:`, err);
-  res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.' } });
+  sendError(req, res, 500, 'INTERNAL', 'Something went wrong. Please try again.');
 }
 
-module.exports = { HttpError, notFound, errorHandler };
+module.exports = { HttpError, notFound, errorHandler, sendError };

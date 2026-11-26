@@ -4,7 +4,13 @@ const diet = require('../models/diet.model');
 const profiles = require('../models/body-profile.model');
 const members = require('../models/member.model');
 const logs = require('../models/log.model');
+const pauses = require('../models/health-pause.model');
+const consents = require('../models/consent.model');
+const lifecycle = require('../models/lifecycle.model');
+const membershipModel = require('../models/membership.model');
+const { record } = require('../middleware/audit');
 const { withAge } = require('./profile.controller');
+const { fromRequest } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
 const notifyMember = require('../services/notify-member');
 const { isUuid, readDay, readInt, dayToMs, DAY_MS } = require('./validate');
@@ -88,19 +94,42 @@ async function listClients(req, res) {
   });
 }
 
+/** A member who took back their consent for health data: staff see no medical notes or screening answers. */
+function withoutHealthDetails(profile) {
+  return {
+    ...profile, medicalNotes: null, takesMedication: null, pregnancyStatus: null, hasInjury: null, injuryNotes: null,
+    hasRestriction: null, restrictionNotes: null, reviewReasons: [],
+  };
+}
+
+/** The language the member chose and their time zone, so a dietitian knows what to write in and when to call. */
+async function languageOf(id) {
+  const { rows } = await require('../services/db').query('select language, time_zone as "timeZone" from members where user_id = $1', [id]);
+  return rows[0] ?? { language: null, timeZone: null };
+}
+
 /** GET /dietitian/clients/:id */
 async function clientDetail(req, res) {
   const { id, profile } = await requireClient(req);
-  const [care, who, history, adherence, history14] = await Promise.all([
+  const [care, who, history, adherence, history14, pause, healthWithheld, stage, membership] = await Promise.all([
     coaching.status(id),
     members.get(id),
     profiles.weightHistory(id),
     diet.adherence(id),
     logs.history(id, { limit: 7 }),
+    pauses.active(id),
+    consents.isWithdrawn(id, 'health_data'),
+    lifecycle.get(id),
+    membershipModel.forMember(id),
   ]);
   res.json({
-    client: who ? { id, name: who.name, email: who.email, image: who.image, dietitianName: care.dietitianName } : { id },
-    profile: withAge(profile),
+    pause,
+    // Plan name and dates only: what the dietitian needs to talk about renewing, never the price.
+    membership: { current: membership.current && { planName: membership.current.planName, endsOn: membership.current.endsOn, daysLeft: membership.current.daysLeft, cancelRequested: !!membership.current.cancelRequestedAt }, next: membership.next && { planName: membership.next.planName, startsOn: membership.next.startsOn } },
+    lifecycle: stage,
+    healthWithheld,
+    client: who ? { id, name: who.name, email: who.email, image: who.image, dietitianName: care.dietitianName, ...(await languageOf(id)) } : { id },
+    profile: healthWithheld ? withoutHealthDetails(withAge(profile)) : withAge(profile, fromRequest(req)),
     weightHistory: history,
     adherence,
     recentWorkouts: history14.days,
@@ -264,6 +293,7 @@ async function bulkPlan(req, res) {
           line.workouts += 1;
         }
       }
+      if (line.meals || line.workouts) record(req, id, 'POST bulk-plan', { always: true });
       if (line.meals) notifyMember.dietUpdated(id, by);
       if (line.workouts) notifyMember.trainingUpdated(id, by, workout.title);
       // Nothing at all was added: say so rather than pretend it worked.

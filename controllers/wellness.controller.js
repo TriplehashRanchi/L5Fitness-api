@@ -2,12 +2,14 @@
 const profiles = require('../models/profile.model');
 const water = require('../models/water.model');
 const meals = require('../models/meal.model');
+const foods = require('../models/food.model');
+const nutrition = require('../services/nutrition');
 const uploads = require('../models/upload.model');
 const account = require('../models/account.model');
 const targetsModel = require('../models/targets.model');
 const storage = require('../services/storage');
 const { forget } = require('../middleware/require-auth');
-const { withPhotoUrl } = require('./fitness.controller');
+const { mealViews } = require('./fitness.controller');
 const realtime = require('../services/realtime');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, dayToMs, DAY_MS } = require('./validate');
@@ -93,8 +95,22 @@ async function createMeal(req, res) {
   if (Math.abs(dayToMs(day) - dayToMs(eatenAt.toISOString().slice(0, 10))) > DAY_MS)
     throw new HttpError(400, 'INVALID_DATE', '"day" does not match the meal time.');
 
-  if (!note && !body.uploadId)
-    throw new HttpError(400, 'EMPTY_MEAL', 'Add a photo or a note to save a meal.');
+  // What was eaten, from the food library: the server works out the range, so the app cannot send a number of its own.
+  let items = null;
+  let totals = null;
+  if (body.items != null) {
+    const wanted = Array.isArray(body.items) ? body.items : [];
+    const library = await foods.byIds([...new Set(wanted.map((w) => w?.foodId).filter(isUuid))]);
+    const done = nutrition.estimateMeal(library, wanted);
+    if (done.error) {
+      const words = { ITEMS: `Add 1 to ${nutrition.MAX_ITEMS} foods.`, FOOD: 'One of the foods is not in the library.', PORTION: 'Choose a portion that the food has.', COUNT: 'Count in halves, from half a portion up to 10.', STYLE: 'Choose light, usual or heavy oil, and none, usual or extra coconut.' };
+      throw new HttpError(400, `INVALID_${done.error}`, words[done.error]);
+    }
+    ({ items, totals } = done);
+  }
+
+  if (!note && !body.uploadId && !items)
+    throw new HttpError(400, 'EMPTY_MEAL', 'Add a photo, a note or some foods to save a meal.');
 
   let uploadId = null;
   if (body.uploadId != null) {
@@ -106,20 +122,21 @@ async function createMeal(req, res) {
 
   let meal;
   try {
-    meal = await meals.create({ userId: req.user.id, mealType: body.mealType, note: note || null, uploadId, day, eatenAt });
+    meal = await meals.create({ userId: req.user.id, mealType: body.mealType, note: note || (items ? nutrition.summary(items) : null), uploadId, day, eatenAt, items, totals });
   } catch (err) {
     if (err.code === '23505') throw new HttpError(409, 'PHOTO_ALREADY_USED', 'That photo is already attached to a meal.');
     throw err;
   }
   const { photoKey, uploadId: _unused, ...rest } = meal; // eslint-disable-line no-unused-vars
-  res.status(201).json({ meal: await withPhotoUrl({ ...rest, photoKey }) });
+  const [shown] = await mealViews([{ ...rest, photoKey }], req);
+  res.status(201).json({ meal: shown });
 }
 
 /** GET /meals?day=YYYY-MM-DD */
 async function listMeals(req, res) {
   const day = readDay(req.query.day, 'day');
   const rows = await meals.listForDay(req.user.id, day);
-  res.json({ day, meals: await Promise.all(rows.map(withPhotoUrl)) });
+  res.json({ day, meals: await mealViews(rows, req) });
 }
 
 /** DELETE /meals/:id: removes the meal and its photo (the file and its record). */

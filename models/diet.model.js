@@ -1,4 +1,5 @@
 const db = require('../services/db');
+const { GYM_TODAY } = require('../services/gym-day');
 
 const SLOT_ORDER = { breakfast: 1, lunch: 2, snack: 3, dinner: 4, supplement: 5 };
 
@@ -81,9 +82,9 @@ async function removeItem(itemId) {
 /** Share of the last 7 days' planned items that were ticked, or null when nothing was planned. */
 async function adherence(memberId) {
   const { rows } = await db.query(
-    `select (select count(*)::int from diet_items i where i.member_id = $1 and i.plan_day between current_date - 6 and current_date) as planned,
+    `select (select count(*)::int from diet_items i where i.member_id = $1 and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as planned,
             (select count(*)::int from diet_completions c join diet_items i on i.id = c.item_id
-               where c.member_id = $1 and i.plan_day between current_date - 6 and current_date) as done`,
+               where c.member_id = $1 and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as done`,
     [memberId]
   );
   return rows[0];

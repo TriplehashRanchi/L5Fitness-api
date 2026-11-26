@@ -14,6 +14,18 @@ const coach = require('../controllers/coach.controller');
 const chat = require('../controllers/chat.controller');
 const challengeController = require('../controllers/challenge.controller');
 const ai = require('../controllers/ai.controller');
+const clinical = require('../controllers/clinical.controller');
+const privacy = require('../controllers/privacy.controller');
+const caseController = require('../controllers/case.controller');
+const progressController = require('../controllers/progress.controller');
+const membershipController = require('../controllers/membership.controller');
+const communityController = require('../controllers/community.controller');
+const sessionController = require('../controllers/session.controller');
+const familyController = require('../controllers/family.controller');
+const foodController = require('../controllers/food.controller');
+const metrics = require('../services/metrics');
+const { auditMember } = require('../middleware/audit');
+const { idempotent } = require('../middleware/idempotent');
 const { requireAuth, requireDietitian, requireAdmin } = require('../middleware/require-auth');
 const { adminLoginLimiter } = require('../middleware/rate-limit');
 
@@ -27,6 +39,9 @@ router.post('/staff/login', adminLoginLimiter, adminController.adminLogin);
 // Who is signed in? (sign-up, login and Google sign-in are done in the app, with Firebase)
 router.get('/auth/me', requireAuth, authController.me);
 
+// A progress summary PDF. The link carries its own five-minute proof, so it opens in a browser without signing in.
+router.get('/files/summary', progressController.summaryFile);
+
 // Everything below needs a logged-in member.
 router.use(requireAuth);
 
@@ -37,12 +52,17 @@ router.get('/me/settings', wellness.getSettings);
 router.put('/me/settings', wellness.updateSettings);
 router.delete('/me', wellness.deleteAccountData);
 
+// Privacy: what the member agreed to, and a copy of everything stored about them
+router.get('/me/consents', privacy.myConsents);
+router.put('/me/consents', privacy.setConsent);
+router.get('/me/export', privacy.exportMine);
+
 // Workout catalog
 router.get('/workouts', fitness.listWorkouts);
 router.get('/workouts/categories', fitness.listCategories);
 
 // Tracking: the workouts a member has done, and their weekly goal
-router.post('/workout-logs', fitness.createLog);
+router.post('/workout-logs', idempotent, fitness.createLog);
 router.get('/workout-logs', fitness.listLogs);
 router.get('/workout-logs/history', fitness.logHistory);
 router.delete('/workout-logs/:id', fitness.removeLog);
@@ -51,7 +71,57 @@ router.delete('/workout-logs/:id', fitness.removeLog);
 router.get('/me/profile', profile.getProfile);
 router.put('/me/profile', profile.saveProfile);
 router.post('/me/onboarding/complete', profile.completeOnboarding);
-router.post('/me/weight', profile.addWeight);
+router.post('/me/weight', idempotent, profile.addWeight);
+
+// Tracking: waist and clinical readings, the daily check-in, the week's result card, the 30/60/90-day summaries, reminders
+router.get('/me/measurements', progressController.myMeasurements);
+router.post('/me/measurements', idempotent, progressController.addMine);
+router.put('/me/measurements/:mid', progressController.updateMine);
+router.delete('/me/measurements/:mid', progressController.removeMine);
+router.get('/me/checkins', progressController.myCheckins);
+router.put('/me/checkins/:day', progressController.saveCheckin);
+router.get('/me/week', progressController.myWeek);
+router.put('/me/week/actions/:aid/tick', progressController.tickAction);
+router.get('/me/summaries', progressController.mySummaries);
+router.post('/me/summaries/:days/link', progressController.mySummaryLink);
+router.get('/me/reminders', progressController.myReminders);
+router.put('/me/reminders', progressController.setReminders);
+
+// Membership: what the member has, what it includes, and a request to cancel
+router.get('/me/membership', membershipController.mine);
+router.post('/me/membership/cancel-request', membershipController.requestCancel);
+
+// Community: a regional group, Fitathon missions with a leaderboard, and milestones (all opt-in)
+router.get('/me/community', communityController.mine);
+router.post('/me/community/join', communityController.join);
+router.post('/me/community/leave', communityController.leave);
+router.post('/me/missions/:mid/join', communityController.joinMission);
+router.delete('/me/missions/:mid/join', communityController.leaveMission);
+router.get('/me/milestones', communityController.milestones);
+
+// Booked calls with the dietitian, and live group sessions
+router.get('/me/calls', sessionController.myCalls);
+router.post('/me/calls/:id/book', sessionController.book);
+router.post('/me/calls/:id/cancel', sessionController.cancelMine);
+router.get('/me/live', sessionController.myLive);
+router.post('/me/live/:id/rsvp', sessionController.rsvp);
+router.delete('/me/live/:id/rsvp', sessionController.unrsvp);
+
+// Family: invite each other, and choose what (if anything) to show
+router.get('/me/family', familyController.mine);
+router.post('/me/family', familyController.create);
+router.post('/me/family/invites', familyController.invite);
+router.delete('/me/family/invites/:id', familyController.removeInvite);
+router.post('/me/family/invitations/:id/accept', familyController.accept);
+router.post('/me/family/invitations/:id/decline', familyController.decline);
+router.put('/me/family/share', familyController.share);
+router.post('/me/family/leave', familyController.leave);
+router.delete('/me/family/members/:memberId', familyController.removeMember);
+
+// Clinical pause (illness, injury, a clinician's restriction): the member starts it and asks to restart
+router.get('/me/pause', clinical.mine);
+router.post('/me/pause', clinical.startMine);
+router.post('/me/pause/restart', clinical.requestRestart);
 
 // Diet plan: read what the dietitian posted and tick what was done
 router.get('/diet', dietController.getMyDiet);
@@ -66,10 +136,9 @@ router.post('/chat', chat.sendMine);
 router.get('/ai/status', ai.status);
 router.post('/ai/chat', ai.chat);
 
-// The 90-day challenge and its prize claim
+// The 90-day habit challenge
 router.get('/challenge', challengeController.mine);
 router.post('/challenge/start', challengeController.start);
-router.post('/challenge/claim', challengeController.claim);
 
 // Home screen: plan, today's stats, weekly streak, programs and today's classes in one call
 router.get('/home', fitness.home);
@@ -90,6 +159,20 @@ router.post('/notifications/read', notify.markRead);
 
 // Dietitian tools: clients, their details, and their plans (a dietitian sees only their own clients)
 router.use('/dietitian', requireDietitian);
+// Every look at, or change of, one client's data is written to the access log (see middleware/audit.js).
+router.use('/dietitian/clients/:id', auditMember('client'));
+// Cases: the work queue the rules engine fills (a dietitian sees their own clients', the admin sees all)
+router.get('/dietitian/cases', caseController.list);
+router.get('/dietitian/cases/:id', caseController.detail);
+router.post('/dietitian/cases/:id/actions', caseController.act);
+// Calls a dietitian offers and live sessions (the admin can see everyone's)
+router.get('/dietitian/calls', sessionController.staffCalls);
+router.post('/dietitian/calls', sessionController.offerTimes);
+router.delete('/dietitian/calls/:id', sessionController.withdraw);
+router.post('/dietitian/calls/:id/done', sessionController.done);
+router.get('/dietitian/live', sessionController.staffLive);
+router.post('/dietitian/live', sessionController.createLive);
+router.delete('/dietitian/live/:id', sessionController.cancelLive);
 router.get('/dietitian/clients', dietController.listClients);
 router.get('/dietitian/chat/unread', chat.unread);
 router.get('/dietitian/chats', chat.inbox);
@@ -107,6 +190,19 @@ router.get('/dietitian/clients/:id/targets', coach.getTargets);
 router.put('/dietitian/clients/:id/targets', coach.saveTargets);
 router.get('/dietitian/clients/:id/day', coach.clientDay);
 router.get('/dietitian/clients/:id/week', coach.clientWeek);
+router.get('/dietitian/clients/:id/weekly', progressController.clientWeek);
+router.put('/dietitian/clients/:id/weekly/actions', progressController.setActions);
+router.put('/dietitian/clients/:id/weekly/review', progressController.saveReview);
+router.get('/dietitian/clients/:id/measurements', progressController.clientMeasurements);
+router.post('/dietitian/clients/:id/measurements', progressController.addForClient);
+router.post('/dietitian/clients/:id/measurements/:mid/verify', progressController.verifyReading);
+router.post('/dietitian/clients/:id/summaries/:days/link', progressController.clientSummaryLink);
+router.get('/dietitian/clients/:id/cases', caseController.forClient);
+router.put('/dietitian/clients/:id/lifecycle', caseController.setLifecycle);
+router.delete('/dietitian/clients/:id/lifecycle', caseController.clearLifecycle);
+router.post('/dietitian/clients/:id/pause', clinical.pauseClient);
+router.post('/dietitian/clients/:id/resume', clinical.resumeClient);
+router.post('/dietitian/clients/:id/screening/review', clinical.reviewScreening);
 router.post('/dietitian/plans/bulk', dietController.bulkPlan);
 router.post('/dietitian/clients/:id/plan', dietController.addItem);
 router.post('/dietitian/clients/:id/plan/copy', dietController.copyDay);
@@ -114,12 +210,33 @@ router.delete('/dietitian/plan-items/:id', dietController.removeItem);
 
 // Admin: the one admin manages dietitians, assignments and the gym's catalog
 router.use('/admin', requireAdmin);
+router.use('/admin/members/:id', auditMember('member'));
+router.get('/admin/access-log', privacy.accessLogList);
+router.post('/admin/rules/run', caseController.runNow);
+router.get('/admin/cohorts', communityController.listCohorts);
+router.post('/admin/cohorts', communityController.createCohort);
+router.put('/admin/cohorts/:id', communityController.updateCohort);
+router.get('/admin/cohorts/:id/people', communityController.cohortPeople);
+router.delete('/admin/cohorts/:id/people/:memberId', communityController.removePerson);
+router.get('/admin/missions', communityController.listMissions);
+router.post('/admin/missions', communityController.createMission);
+router.put('/admin/missions/:id', communityController.updateMission);
+router.get('/admin/foods', foodController.adminList);
+router.post('/admin/foods', foodController.create);
+router.put('/admin/foods/:id', foodController.update);
+router.get('/admin/plans', membershipController.listPlans);
+router.post('/admin/plans', membershipController.createPlan);
+router.put('/admin/plans/:id', membershipController.updatePlan);
+router.get('/admin/memberships', membershipController.listAll);
+router.get('/admin/renewals', membershipController.renewals);
+router.post('/admin/members/:id/membership', membershipController.assign);
+router.post('/admin/members/:id/membership/cancel', membershipController.cancel);
+router.get('/admin/metrics', async (req, res) => res.json(await metrics.compute()));
+router.get('/admin/lifecycle', caseController.lifecycleCounts);
 router.get('/admin/overview', adminController.overview);
 router.get('/admin/chats', chat.staffChats);
 router.get('/admin/chats/:dietitianId', chat.staffChat);
 router.post('/admin/chats/:dietitianId', chat.sendToDietitian);
-router.get('/admin/claims', challengeController.listClaims);
-router.patch('/admin/claims/:id', challengeController.decideClaim);
 router.get('/admin/search', adminController.search);
 router.get('/admin/dietitians', adminController.listDietitians);
 router.post('/admin/dietitians', adminController.inviteDietitian);
@@ -142,10 +259,15 @@ router.put('/admin/classes/:id', adminController.updateClass);
 router.delete('/admin/classes/:id', adminController.deactivateClass);
 
 // Settings (goals), water intake, meals with photos, and account deletion
-router.post('/water', wellness.addWater);
+router.post('/water', idempotent, wellness.addWater);
 router.get('/water', wellness.listWater);
 router.delete('/water/:id', wellness.removeWater);
-router.post('/meals', wellness.createMeal);
+// The food library (kept on the phone), meal suggestions from a photo, and the member's language
+router.get('/foods', foodController.list);
+router.post('/meals/suggest', foodController.suggest);
+router.get('/me/language', foodController.myLanguage);
+router.put('/me/language', foodController.setLanguage);
+router.post('/meals', idempotent, wellness.createMeal);
 router.get('/meals', wellness.listMeals);
 router.delete('/meals/:id', wellness.removeMeal);
 

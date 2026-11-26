@@ -38,7 +38,10 @@ async function requireAuth(req, res, next) {
     return next();
   }
   const session = await auth.getSession(token);
-  if (!session) throw new HttpError(401, 'UNAUTHORIZED', 'Please log in again.');
+  if (!session) {
+    console.warn(`[auth] ${req.method} ${req.path} refused: ${token ? 'the token was not accepted' : 'no token was sent'}`);
+    throw new HttpError(401, 'UNAUTHORIZED', 'Please log in again.');
+  }
   req.user = session.user;
   // Deleting the account must stay repeatable (a retry after a partial delete).
   if (!(req.method === 'DELETE' && req.path === '/me')) {

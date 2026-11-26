@@ -9,6 +9,11 @@ const classes = require('../models/class.model');
 const targetsModel = require('../models/targets.model');
 const diet = require('../models/diet.model');
 const activity = require('../models/activity.model');
+const pauses = require('../models/health-pause.model');
+const weekly = require('../models/weekly.model');
+const foods = require('../models/food.model');
+const nutrition = require('../services/nutrition');
+const { fromRequest } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, addDays, dayToMs, DAY_MS } = require('./validate');
 
@@ -76,7 +81,11 @@ async function home(req, res) {
     // what the server has for today (the phone's own count may be higher)
     steps: { value: stepsToday, goal: settings.stepGoal },
     water: { ...waterToday, goalMl: settings.waterGoalMl },
-    meals: await Promise.all(mealsToday.map(withPhotoUrl)),
+    meals: await mealViews(mealsToday, req),
+    // Set while the plan is paused for illness, injury or a clinician's restriction.
+    pause: await pauses.active(userId),
+    // Has the optional daily check-in (sleep, energy, hunger, stress) been answered today?
+    checkedInToday: (await weekly.checkins(userId, today, today)).length > 0,
   });
 }
 
@@ -166,4 +175,22 @@ async function withPhotoUrl({ photoKey, ...meal }) {
   return { ...meal, photoUrl: photoKey ? await storage.signDownload(photoKey) : null };
 }
 
-module.exports = { home, listWorkouts, listCategories, createLog, listLogs, logHistory, removeLog, withPhotoUrl };
+/**
+ * Food names in the language of the person asking, including in the note the server wrote itself
+ * ("Idli ×3, Sambar ×1"). A note the member typed stays as typed. What is saved does not change.
+ */
+async function inLanguage(meals, lang) {
+  const ids = [...new Set(meals.flatMap((m) => (m.items ?? []).map((i) => i.foodId)))];
+  if (lang === 'en' || !ids.length) return meals;
+  const names = await foods.namesFor(ids);
+  return meals.map((m) => {
+    if (!m.items) return m;
+    const items = m.items.map((i) => ({ ...i, name: names.get(i.foodId)?.[lang] || i.name }));
+    return { ...m, items, note: m.note === nutrition.summary(m.items) ? nutrition.summary(items) : m.note };
+  });
+}
+
+/** A list of meals as the person asking sees them. */
+const mealViews = async (meals, req) => Promise.all((await inLanguage(meals, fromRequest(req))).map(withPhotoUrl));
+
+module.exports = { home, listWorkouts, listCategories, createLog, listLogs, logHistory, removeLog, withPhotoUrl, mealViews };

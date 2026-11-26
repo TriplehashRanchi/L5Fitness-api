@@ -45,4 +45,12 @@ async function remove(id, userId) {
   return rowCount > 0;
 }
 
-module.exports = { create, findForUser, markReady, listForUser, remove };
+/** How many files this person started in the last day, and how many bytes they hold in all. */
+async function usage(userId) {
+  const { rows } = await db.query(
+    `select count(*) filter (where created_at > now() - interval '1 day')::int as today, coalesce(sum(size_bytes), 0)::float8 as bytes
+     from uploads where user_id = $1`, [userId]);
+  return rows[0];
+}
+
+module.exports = { usage, create, findForUser, markReady, listForUser, remove };

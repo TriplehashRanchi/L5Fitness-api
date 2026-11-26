@@ -5,7 +5,11 @@ const db = require('../services/db');
  * caller can delete the files too. Safe to run again: a second run finds nothing.
  */
 async function deleteAllData(userId) {
+  // Out of any family first, so it is handed to someone else or closed.
+  await require('./family.model').leave(userId);
   return db.transaction(async (client) => {
+    // Calls they had booked become free times again.
+    await client.query("update appointment_slots set status = 'open', member_id = null, booked_at = null where member_id = $1 and status = 'booked'", [userId]);
     const { rows } = await client.query('select object_key from uploads where user_id = $1', [userId]);
     // The prize claim first: it points at the member's photos, which go next.
     await client.query('delete from challenge_claims where member_id = $1', [userId]);

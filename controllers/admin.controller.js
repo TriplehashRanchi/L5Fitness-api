@@ -279,7 +279,7 @@ async function staffMe(req, res) {
 
 /** POST /staff/login { email, password }: the admin's sign-in (not for anyone else). */
 async function adminLogin(req, res) {
-  const { email, password } = req.body ?? {};
+  const { email, password, code } = req.body ?? {};
   if (typeof email !== 'string' || typeof password !== 'string' || !email || !password || email.length > 254 || password.length > 200)
     throw new HttpError(400, 'INVALID_LOGIN', 'Enter your email and password.');
   const reason = adminSession.unavailableReason();
@@ -287,10 +287,13 @@ async function adminLogin(req, res) {
     console.error('[admin] login refused:', reason);
     throw new HttpError(503, 'ADMIN_LOGIN_OFF', 'Admin password sign-in is not switched on for this server.');
   }
-  const token = await adminSession.login(email, password);
+  const result = await adminSession.login(email, password, typeof code === 'string' ? code.slice(0, 12) : undefined);
   // The same answer whether the email or the password was wrong.
-  if (!token) throw new HttpError(401, 'INVALID_LOGIN', 'Incorrect email or password.');
-  res.json({ token, expiresInHours: adminSession.SESSION_HOURS });
+  if (!result) throw new HttpError(401, 'INVALID_LOGIN', 'Incorrect email or password.');
+  // Only after a correct password: the console then asks for the 6-digit code.
+  if (result.needsCode)
+    throw new HttpError(401, result.wrongCode ? 'INVALID_CODE' : 'CODE_REQUIRED', result.wrongCode ? 'That code is not right. Check the code in your authenticator app.' : 'Enter the 6-digit code from your authenticator app.');
+  res.json({ token: result.token, expiresInHours: adminSession.SESSION_HOURS });
 }
 
 module.exports = {

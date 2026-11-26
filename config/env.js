@@ -48,6 +48,13 @@ const env = {
   adminPassword: process.env.ADMIN_PASSWORD ?? '',
   // Signs the admin's 12-hour login. Any long random text; keep it secret. Changing it logs the admin out.
   adminSessionSecret: process.env.ADMIN_SESSION_SECRET ?? '',
+  // OPTIONAL two-step sign-in for the admin: a base32 secret from `npm run admin:totp`. When set, the admin
+  // needs the 6-digit code from an authenticator app as well as the password.
+  adminTotpSecret: (process.env.ADMIN_TOTP_SECRET ?? '').replace(/\s/g, ''),
+  // The rules engine opens cases for staff every 30 minutes. RULES_ENGINE=off switches it off.
+  rulesEngine: (process.env.RULES_ENGINE ?? '').trim().toLowerCase(),
+  // Also send the member a gentle push ("we noticed you have not started") when a case opens. Off until set to 1.
+  casesNotifyMembers: process.env.CASES_NOTIFY_MEMBERS === '1',
   isProduction: process.env.NODE_ENV === 'production',
 
   // Firebase Authentication. Only the project ID is needed to check a member's token.

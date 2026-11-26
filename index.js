@@ -9,6 +9,9 @@ const { apiLimiter } = require('./middleware/rate-limit');
 const { notFound, errorHandler } = require('./middleware/errors');
 const adminSession = require('./services/admin-session');
 const realtime = require('./services/realtime');
+const rules = require('./services/rules');
+const reminders = require('./services/reminders');
+const cleanup = require('./services/cleanup');
 
 const app = express();
 
@@ -44,6 +47,13 @@ const server = app.listen(env.port, () => {
 
 // Live chat (Socket.IO) shares the API's port; it answers /socket.io itself, before Express.
 realtime.attach(server);
+
+// The rules engine opens cases for staff (who needs a call, and why) every 30 minutes.
+rules.start();
+// Calls and live sessions: a reminder about an hour before.
+reminders.start();
+// Unused photos and old retry keys are cleared every few hours.
+cleanup.start();
 
 // Finish in-flight requests and close database connections on stop / redeploy.
 function shutdown(signal) {

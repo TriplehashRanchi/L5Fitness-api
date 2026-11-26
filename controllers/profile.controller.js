@@ -3,6 +3,7 @@ const db = require('../services/db');
 const profiles = require('../models/body-profile.model');
 const members = require('../models/member.model');
 const realtime = require('../services/realtime');
+const { fromRequest, fill } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
 const { readDay, readToday } = require('./validate');
 
@@ -38,7 +39,70 @@ function ageOf(birthDate, now = new Date()) {
   return age;
 }
 
-const withAge = (profile) => (profile ? { ...profile, age: ageOf(profile.birthDate) } : null);
+/**
+ * Why a dietitian must look at this member's screening answers before prescribing exercise or calorie
+ * targets. Empty when nothing needs a look, or when a dietitian already reviewed these exact answers.
+ * Written in `lang`.
+ */
+function reviewReasons(profile, lang = 'en') {
+  if (profile.screeningReviewedAt) return [];
+  const reasons = [];
+  if (profile.pregnancyStatus === 'pregnant') reasons.push('Pregnant');
+  if (profile.pregnancyStatus === 'breastfeeding') reasons.push('Breastfeeding');
+  if (profile.hasInjury) reasons.push('Injury');
+  if (profile.hasRestriction) reasons.push('Clinician restriction');
+  if (profile.takesMedication) reasons.push('Takes medication');
+  return reasons.map((reason) => fill(lang, reason));
+}
+
+const withAge = (profile, lang) => (profile ? { ...profile, age: ageOf(profile.birthDate), reviewReasons: reviewReasons(profile, lang) } : null);
+
+const FASTING = ['none', 'ekadashi', 'ramadan', 'weekly', 'intermittent', 'other'];
+
+/** How they eat: a fasting pattern and whether they work night shifts. A request without these (an older app) keeps what is saved. */
+function readEating(b, existing) {
+  if (!('fasting' in b) && !('shiftWork' in b)) return { fasting: existing?.fasting ?? null, shiftWork: existing?.shiftWork ?? null };
+  return { fasting: b.fasting == null ? null : readEnum(b.fasting, FASTING, 'fasting pattern'), shiftWork: readYesNo(b.shiftWork, 'shiftWork') };
+}
+
+const SCREENING_KEYS = ['takesMedication', 'pregnancyStatus', 'hasInjury', 'injuryNotes', 'hasRestriction', 'restrictionNotes'];
+const PREGNANCY = ['no', 'pregnant', 'breastfeeding'];
+
+/** true, false, or null for "not answered". */
+function readYesNo(value, name) {
+  if (value == null) return null;
+  if (typeof value !== 'boolean') throw new HttpError(400, 'INVALID_VALUE', `"${name}" must be yes or no.`);
+  return value;
+}
+
+/**
+ * The screening answers from a saved form. Every answer is optional: a missing one stays unknown (null),
+ * never "no". Notes only count with a "yes", and pregnancy is only asked of women.
+ * A request without any screening field (an older app) keeps what is already saved.
+ */
+function readScreening(b, sex, existing) {
+  if (!SCREENING_KEYS.some((k) => k in b)) {
+    return {
+      takesMedication: existing?.takesMedication ?? null,
+      pregnancyStatus: existing?.pregnancyStatus ?? null,
+      hasInjury: existing?.hasInjury ?? null,
+      injuryNotes: existing?.injuryNotes ?? null,
+      hasRestriction: existing?.hasRestriction ?? null,
+      restrictionNotes: existing?.restrictionNotes ?? null,
+    };
+  }
+  const pregnancy = b.pregnancyStatus == null ? null : readEnum(b.pregnancyStatus, PREGNANCY, 'pregnancy answer');
+  const hasInjury = readYesNo(b.hasInjury, 'hasInjury');
+  const hasRestriction = readYesNo(b.hasRestriction, 'hasRestriction');
+  return {
+    takesMedication: readYesNo(b.takesMedication, 'takesMedication'),
+    pregnancyStatus: sex === 'female' ? pregnancy : null,
+    hasInjury,
+    injuryNotes: hasInjury ? readText(b.injuryNotes, 300, 'injuryNotes') : null,
+    hasRestriction,
+    restrictionNotes: hasRestriction ? readText(b.restrictionNotes, 300, 'restrictionNotes') : null,
+  };
+}
 
 /** GET /me/profile → { role, completed, profile, weightHistory } */
 async function getProfile(req, res) {
@@ -49,7 +113,7 @@ async function getProfile(req, res) {
     db.query('select onboarding_completed_at from members where user_id = $1', [req.user.id]),
   ]);
   // Dietitians and the admin have no weight goal of their own, so they skip the member setup questions.
-  res.json({ role, completed: !!profile || !!onboarding.rows[0]?.onboarding_completed_at || role !== 'member', profile: withAge(profile), weightHistory: history });
+  res.json({ role, completed: !!profile || !!onboarding.rows[0]?.onboarding_completed_at || role !== 'member', profile: withAge(profile, fromRequest(req)), weightHistory: history });
 }
 
 /** PUT /me/profile: the setup form (and "Edit details" later). */
@@ -76,11 +140,15 @@ async function saveProfile(req, res) {
   if (typeof b.shareWithDietitian !== 'boolean')
     throw new HttpError(400, 'INVALID_VALUE', 'Say whether you agree to share this with your dietitian.');
 
+  const sex = readEnum(b.sex, SEXES, 'sex');
+  const existing = await profiles.get(req.user.id);
+  const screening = { ...readScreening(b, sex, existing), ...readEating(b, existing) };
   const profile = await profiles.save(
     req.user.id,
     {
+      ...screening,
       goal,
-      sex: readEnum(b.sex, SEXES, 'sex'),
+      sex,
       birthDate,
       heightCm: readKg(b.heightCm, 'heightCm', 100, 250),
       weightKg,
@@ -95,7 +163,9 @@ async function saveProfile(req, res) {
   );
   // Sharing switched off (or on): whoever sits in this member's chat is asked again whether they may.
   void realtime.resetMember(req.user.id);
-  res.json({ completed: true, profile: withAge(profile), weightHistory: await profiles.weightHistory(req.user.id) });
+  // New health answers may need a dietitian's review: bring the work queue up to date.
+  require('../services/rules').refreshMember(req.user.id);
+  res.json({ completed: true, profile: withAge(profile, fromRequest(req)), weightHistory: await profiles.weightHistory(req.user.id) });
 }
 
 /** POST /me/weight { weightKg, day } */
@@ -106,7 +176,7 @@ async function addWeight(req, res) {
   if (!entry) throw new HttpError(409, 'PROFILE_REQUIRED', 'Finish your profile setup first.');
   res.status(201).json({
     entry,
-    profile: withAge(await profiles.get(req.user.id)),
+    profile: withAge(await profiles.get(req.user.id), fromRequest(req)),
     weightHistory: await profiles.weightHistory(req.user.id),
   });
 }
@@ -117,4 +187,4 @@ async function completeOnboarding(req, res) {
   return getProfile(req, res);
 }
 
-module.exports = { completeOnboarding, getProfile, saveProfile, addWeight, ageOf, withAge };
+module.exports = { completeOnboarding, getProfile, saveProfile, addWeight, ageOf, withAge, reviewReasons };

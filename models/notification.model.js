@@ -22,6 +22,25 @@ async function getPreferences(userId) {
   return rows[0] ?? { pushEnabled: true };
 }
 
+/** The member's reminder settings, as the app shows them. */
+async function getReminders(userId) {
+  const { rows } = await db.query(
+    `select quiet_start as "quietStart", quiet_end as "quietEnd", snooze_until as "snoozeUntil", push_enabled as "pushEnabled"
+     from members where user_id = $1`, [userId]);
+  return rows[0] ?? { quietStart: null, quietEnd: null, snoozeUntil: null, pushEnabled: true };
+}
+
+/** Saves quiet hours (both null = none), a snooze end time (null = none) and the phone's UTC offset. Only what is passed changes. */
+async function setReminders(userId, { quietStart, quietEnd, snoozeUntil, utcOffsetMin }) {
+  const sets = [];
+  const params = [userId];
+  const add = (column, value) => { params.push(value); sets.push(`${column} = $${params.length}`); };
+  if (quietStart !== undefined) { add('quiet_start', quietStart); add('quiet_end', quietEnd); }
+  if (snoozeUntil !== undefined) add('snooze_until', snoozeUntil);
+  if (utcOffsetMin !== undefined) add('utc_offset_min', utcOffsetMin);
+  if (sets.length) await db.query(`update members set ${sets.join(', ')} where user_id = $1`, params);
+}
+
 async function setPushEnabled(userId, enabled) {
   await db.query('update members set push_enabled = $2 where user_id = $1', [userId, enabled]);
 }
@@ -46,12 +65,22 @@ async function create({ sender, audience, title, body, screen, userIds }) {
   });
 }
 
-/** The phones and browsers to alert: members who have not muted pushes. */
+// The member's own clock in minutes after midnight (the gym's India time until their phone has told us its offset).
+const LOCAL_MINUTE = `(((extract(hour from now() at time zone 'UTC') * 60 + extract(minute from now() at time zone 'UTC') + coalesce(m.utc_offset_min, 330))::int % 1440 + 1440) % 1440)`;
+const IN_QUIET_HOURS = `(m.quiet_start is not null and m.quiet_end is not null and m.quiet_start <> m.quiet_end and
+  case when m.quiet_start < m.quiet_end then ${LOCAL_MINUTE} >= m.quiet_start and ${LOCAL_MINUTE} < m.quiet_end
+       else ${LOCAL_MINUTE} >= m.quiet_start or ${LOCAL_MINUTE} < m.quiet_end end)`;
+
+/**
+ * The phones and browsers to alert: members who have not muted pushes, are not snoozing, and are not in
+ * their quiet hours. Whoever is left out still finds the message in the app's inbox.
+ */
 async function tokensFor(userIds) {
   if (!userIds.length) return [];
   const { rows } = await db.query(
     `select t.token, t.platform from push_tokens t join members m on m.user_id = t.user_id
-     where t.user_id = any($1::text[]) and m.push_enabled`,
+     where t.user_id = any($1::text[]) and m.push_enabled
+       and (m.snooze_until is null or m.snooze_until <= now()) and not ${IN_QUIET_HOURS}`,
     [userIds]
   );
   return rows;
@@ -93,7 +122,7 @@ async function markRead(userId, ids) {
 }
 
 module.exports = {
-  saveToken, removeToken, getPreferences, setPushEnabled,
+  saveToken, removeToken, getPreferences, setPushEnabled, getReminders, setReminders,
   create, tokensFor, recordResult,
   inbox, unreadCount, markRead,
 };

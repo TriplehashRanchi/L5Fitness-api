@@ -9,6 +9,7 @@ const coaching = require('../models/coaching.model');
 const members = require('../models/member.model');
 const access = require('../services/chat-access');
 const { HttpError } = require('../middleware/errors');
+const { fromRequest, fill } = require('../services/language');
 const notifyMember = require('../services/notify-member');
 const realtime = require('../services/realtime');
 const { ADMIN_ID } = require('../services/admin-session');
@@ -79,7 +80,7 @@ async function myChat(req, res) {
   const dietitian = await members.get(care.dietitianId);
   res.json({
     coaching: care,
-    dietitian: { name: care.dietitianName || 'Your dietitian', image: dietitian?.image ?? null },
+    dietitian: { name: care.dietitianName || fill(fromRequest(req), 'Your dietitian'), image: dietitian?.image ?? null },
     ...(await page(thread, role, req.query)),
   });
 }

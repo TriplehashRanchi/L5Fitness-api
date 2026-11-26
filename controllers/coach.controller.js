@@ -1,12 +1,13 @@
 /** What the coach sets and sees per client (targets, daily compliance), and what the member reports (steps). */
 const targets = require('../models/targets.model');
+const consents = require('../models/consent.model');
 const activity = require('../models/activity.model');
 const meals = require('../models/meal.model');
 const water = require('../models/water.model');
 const diet = require('../models/diet.model');
 const coaching = require('../models/coaching.model');
 const { requireClient } = require('./diet.controller');
-const { withPhotoUrl } = require('./fitness.controller');
+const { mealViews } = require('./fitness.controller');
 const notifyMember = require('../services/notify-member');
 const { HttpError } = require('../middleware/errors');
 const { readDay, readInt, addDays, dayToMs, DAY_MS } = require('./validate');
@@ -29,6 +30,8 @@ function readStepDay(value) {
 
 /** PUT /me/steps { entries: [{ day, steps }] }: the phone reports its step counts (up to 40 days at once). */
 async function saveSteps(req, res) {
+  if (await consents.isWithdrawn(req.user.id, 'wearables'))
+    throw new HttpError(403, 'CONSENT_WITHDRAWN', 'You turned off step sharing. Turn it back on in Settings to send steps again.');
   const entries = req.body?.entries;
   if (!Array.isArray(entries) || !entries.length || entries.length > 40)
     throw new HttpError(400, 'INVALID_VALUE', '"entries" must list 1 to 40 days.');
@@ -102,7 +105,7 @@ async function myDay(req, res) {
     diet: { total: items.length, done: dietDone, items },
     water: { totalMl: waterSummary.totalMl, goalMl: goal.waterMl },
     steps: { value: steps, goal: goal.steps },
-    meals: await Promise.all(mealRows.map(withPhotoUrl)),
+    meals: await mealViews(mealRows, req),
     workouts,
   });
 }
@@ -149,7 +152,7 @@ async function clientDay(req, res) {
     targets: goal,
     steps: { value: steps, goal: goal.steps },
     water: { totalMl: waterSummary.totalMl, goalMl: goal.waterMl },
-    meals: await Promise.all(mealRows.map(withPhotoUrl)),
+    meals: await mealViews(mealRows, req),
     diet: { total: items.length, done: items.filter((i) => i.done).length, items },
     workouts,
     training,

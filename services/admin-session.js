@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { SignJWT, jwtVerify } = require('jose');
 
 const env = require('../config/env');
+const totp = require('./totp');
 
 const ISSUER = 'l5fitness-api';
 const AUDIENCE = 'console-admin';
@@ -36,7 +37,9 @@ function reportStatus() {
     console.warn(`[admin] Admin password login is OFF: ${reason}`);
     return;
   }
-  console.log(`[admin] Admin password login is on for ${env.adminEmail}`);
+  console.log(`[admin] Admin password login is on for ${env.adminEmail}${env.adminTotpSecret ? ' (two-step code required)' : ''}`);
+  if (!env.adminTotpSecret)
+    console.warn('[security] The admin signs in with a password only. Run `npm run admin:totp` and set ADMIN_TOTP_SECRET to ask for a 6-digit code as well.');
   if (env.adminPassword.length < MIN_PRODUCTION_PASSWORD)
     console.warn(
       `[security] ADMIN_PASSWORD is shorter than ${MIN_PRODUCTION_PASSWORD} characters. That is fine on your own computer, ` +
@@ -51,13 +54,21 @@ function same(a, b) {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-/** Returns a signed token for a correct email and password, otherwise null. */
-async function login(email, password) {
+/**
+ * { token } for a correct email, password (and code, when two-step is on).
+ * { needsCode: true } when the password was right but the code is missing or wrong. null otherwise.
+ */
+async function login(email, password, code) {
   if (unavailableReason()) return null;
   // Both are always compared, so a wrong email and a wrong password take the same time.
   const emailOk = same(String(email).trim().toLowerCase(), env.adminEmail);
   const passwordOk = same(password, env.adminPassword);
   if (!(emailOk && passwordOk)) return null;
+  if (env.adminTotpSecret && !totp.verify(env.adminTotpSecret, code)) return { needsCode: true, wrongCode: typeof code === 'string' && code.trim() !== '' };
+  return { token: await sign() };
+}
+
+function sign() {
   return new SignJWT({ role: 'admin' })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(ADMIN_ID)

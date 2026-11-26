@@ -8,11 +8,14 @@ const coach = require('../services/ai-coach');
 const realtime = require('../services/realtime');
 const members = require('../models/member.model');
 const profiles = require('../models/body-profile.model');
+const pauses = require('../models/health-pause.model');
+const consents = require('../models/consent.model');
 const targets = require('../models/targets.model');
 const activity = require('../models/activity.model');
 const water = require('../models/water.model');
 const diet = require('../models/diet.model');
 const coaching = require('../models/coaching.model');
+const { NAMES, fromRequest, fill } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
 const { readDay } = require('./validate');
 
@@ -49,21 +52,23 @@ function ageFrom(birthDate, day) {
 }
 
 /** What the coach should know about this person today, as plain lines. Missing things are simply left out. */
-async function describe(user, day) {
+async function describe(user, day, language = 'en') {
   const { role } = await members.accessOf(user.id);
-  const lines = [`Name: ${user.name || 'not given'}`, `Today's date for them: ${day}`];
+  const lines = [`Name: ${user.name || 'not given'}`, `Today's date for them: ${day}`, `App language: ${NAMES[language]}. Reply in ${NAMES[language]} unless they write in another language.`];
   if (role !== 'member') {
     lines.push(`They are ${role === 'admin' ? 'the admin' : 'a dietitian'} on the gym's staff, not a member with a plan. Help them with their work: client questions, meal and training ideas, explanations.`);
     return lines.join('\n');
   }
 
-  const [profile, care, goal, steps, drunk, training] = await Promise.all([
+  const [profile, care, goal, steps, drunk, training, pause, healthWithheld] = await Promise.all([
     profiles.get(user.id),
     coaching.status(user.id),
     targets.effective(user.id),
     activity.stepsForDay(user.id, day),
     water.summaryForDay(user.id, day),
     coaching.trainingFor(user.id, day),
+    pauses.active(user.id),
+    consents.isWithdrawn(user.id, 'health_data'),
   ]);
   const accepted = care.status === 'accepted';
   const items = accepted ? await diet.itemsForDay(user.id, day) : [];
@@ -81,11 +86,21 @@ async function describe(user, day) {
     if (profile.activityLevel) lines.push(`Daily life: ${LABEL.activity[profile.activityLevel] ?? profile.activityLevel}`);
     if (profile.dietType) lines.push(`Eats: ${LABEL.diet[profile.dietType] ?? profile.dietType}`);
     lines.push(`Allergies: ${profile.allergies?.trim() || 'none given'}`);
-    if (profile.medicalNotes?.trim()) lines.push(`Medical notes they wrote: ${profile.medicalNotes.trim()}`);
+    if (!healthWithheld && profile.medicalNotes?.trim()) lines.push(`Medical notes they wrote: ${profile.medicalNotes.trim()}`);
+    // Screening answers: only what they said yes to. Not answering is unknown, not "no".
+    const screening = [
+      profile.takesMedication ? 'takes regular medication' : null,
+      profile.pregnancyStatus === 'pregnant' ? 'is pregnant' : null,
+      profile.pregnancyStatus === 'breastfeeding' ? 'is breastfeeding' : null,
+      profile.hasInjury ? `has an injury${profile.injuryNotes ? ` (${profile.injuryNotes})` : ''}` : null,
+      profile.hasRestriction ? `has a clinician's restriction${profile.restrictionNotes ? ` (${profile.restrictionNotes})` : ''}` : null,
+    ].filter(Boolean);
+    if (!healthWithheld && screening.length) lines.push(`Health screening: ${screening.join('; ')}. Keep every exercise and food suggestion safe for this and send anything beyond general advice to their dietitian or doctor.`);
   } else {
     lines.push('They have not filled in their fitness profile yet (goal, weight, food preference). You can suggest doing it from the Profile tab so advice fits them.');
   }
 
+  if (pause) lines.push(`Their plan is PAUSED because of ${pause.reason === 'clinician' ? "a clinician's advice" : pause.reason}. Do not push training, steps or calorie targets. Encourage rest and recovery, and say that their dietitian confirms when to restart.`);
   lines.push(accepted ? `Dietitian: ${care.dietitianName || 'assigned'} (reachable in the Chat tab)` : 'Dietitian: none assigned yet, so there is no personal plan.');
 
   const daily = [
@@ -124,7 +139,8 @@ async function chat(req, res) {
   if (wait != null) throw new HttpError(429, 'AI_LIMIT', `You have asked a lot for now. You can ask again in about ${wait} minute${wait === 1 ? '' : 's'}.`);
   coach.countQuestion(req.user.id);
 
-  const about = await describe(req.user, day);
+  const language = fromRequest(req);
+  const about = await describe(req.user, day, language);
   const { errors } = coach;
   try {
     const result = await coach.answer({
@@ -134,7 +150,7 @@ async function chat(req, res) {
       onText: requestId ? (text) => realtime.toUser(req.user.id, 'ai:delta', { requestId, text }) : undefined,
     });
     const reply = result.refused || !result.text
-      ? 'I can’t help with that one. Ask me something else about your food, training or routine.'
+      ? fill(language, 'I can’t help with that one. Ask me something else about your food, training or routine.')
       : result.text;
     res.json({ reply });
   } catch (err) {

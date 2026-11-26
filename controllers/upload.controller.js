@@ -20,6 +20,8 @@ const ALLOWED_TYPES = {
 };
 // 20 MB: the app sends camera photos as taken (shrinking them on the phone made Android close the app).
 const MAX_SIZE = 20 * 1024 * 1024;
+const MAX_PER_DAY = 60;
+const MAX_TOTAL_BYTES = 1024 * 1024 * 1024; // 1 GB of photos per person
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function loadOwned(req) {
@@ -38,6 +40,11 @@ async function create(req, res) {
   if (!Number.isInteger(size) || size <= 0)
     throw new HttpError(400, 'INVALID_SIZE', 'File size is missing.');
   if (size > MAX_SIZE) throw new HttpError(413, 'FILE_TOO_LARGE', 'The file is larger than 20 MB.');
+
+  // A ceiling per person, far above real use, so one account cannot fill the storage.
+  const used = await uploads.usage(req.user.id);
+  if (used.today >= MAX_PER_DAY) throw new HttpError(429, 'UPLOAD_LIMIT', 'You have uploaded a lot of photos today. Try again tomorrow.');
+  if (used.bytes + size > MAX_TOTAL_BYTES) throw new HttpError(413, 'STORAGE_FULL', 'Your photo storage is full. Delete some meal photos first.');
 
   // The key is generated here, never taken from the client, and always sits in the user's folder.
   const key = `users/${req.user.id}/${crypto.randomUUID()}.${extension}`;

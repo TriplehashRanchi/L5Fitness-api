@@ -1,4 +1,5 @@
 const db = require('../services/db');
+const { GYM_TODAY } = require('../services/gym-day');
 const { ADMIN_ID } = require('../services/admin-session');
 
 /** Remember who this is (name, email, photo). Called when someone uses the app or the console. */
@@ -80,10 +81,16 @@ async function listClients({ search, dietitianId, limit = 100 }) {
             b.weight_kg::float8 as "weightKg", b.target_weight_kg::float8 as "targetWeightKg",
             (select d.name from client_assignments ca join members d on d.user_id = ca.dietitian_id
                where ca.member_id = m.user_id and ca.accepted_at is not null order by ca.accepted_at limit 1) as "dietitianName",
+            (select h.status from health_pauses h where h.member_id = m.user_id and h.status <> 'resumed') as "pauseStatus",
+            (select case when l.override_state is not null and l.override_until >= ${GYM_TODAY} then l.override_state else l.state end
+               from member_lifecycle l where l.member_id = m.user_id) as lifecycle,
+            (select count(*)::int from cases k where k.member_id = m.user_id and k.status <> 'resolved') as "openCases",
+            (b.screening_reviewed_at is null and (b.pregnancy_status in ('pregnant', 'breastfeeding')
+               or coalesce(b.has_injury, false) or coalesce(b.has_restriction, false) or coalesce(b.takes_medication, false))) as "needsReview",
             (select count(*)::int from diet_items i where i.member_id = m.user_id
-               and i.plan_day between current_date - 6 and current_date) as "planned7",
+               and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "planned7",
             (select count(*)::int from diet_completions c join diet_items i on i.id = c.item_id
-               where c.member_id = m.user_id and i.plan_day between current_date - 6 and current_date) as "done7"
+               where c.member_id = m.user_id and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "done7"
      from members m join body_profiles b on b.user_id = m.user_id
      where ${where} order by lower(m.name), m.user_id limit $${params.length}`,
     params

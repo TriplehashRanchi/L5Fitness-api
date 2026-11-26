@@ -6,11 +6,9 @@
  * as several copies, move the counts to a shared store (e.g. Redis) or each copy counts alone.
  */
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const { sendError } = require('./errors');
 
-const tooMany = (req, res) =>
-  res.status(429).json({
-    error: { code: 'TOO_MANY_ATTEMPTS', message: 'Too many attempts. Wait a few minutes and try again.' },
-  });
+const tooMany = (req, res) => sendError(req, res, 429, 'TOO_MANY_ATTEMPTS', 'Too many attempts. Wait a few minutes and try again.');
 
 // Per person: keyed on the sign-in token, so a whole gym on one wifi (one shared address) does not share one budget.
 const crypto = require('node:crypto');

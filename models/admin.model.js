@@ -1,4 +1,5 @@
 const db = require('../services/db');
+const { GYM_TODAY } = require('../services/gym-day');
 const env = require('../config/env');
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────────────────────
@@ -13,11 +14,11 @@ async function overview() {
        (select count(*)::int from members m join body_profiles b on b.user_id = m.user_id
           where m.role = 'member' and b.share_with_dietitian
             and not exists (select 1 from client_assignments a where a.member_id = m.user_id)) as "unassignedClients",
-       (select count(distinct user_id)::int from workout_logs where local_day >= current_date - 6) as "activeMembers7",
-       (select count(*)::int from workout_logs where local_day >= current_date - 6) as "workouts7",
-       (select count(*)::int from diet_items where plan_day between current_date - 6 and current_date) as "planned7",
+       (select count(distinct user_id)::int from workout_logs where local_day >= ${GYM_TODAY} - 6) as "activeMembers7",
+       (select count(*)::int from workout_logs where local_day >= ${GYM_TODAY} - 6) as "workouts7",
+       (select count(*)::int from diet_items where plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "planned7",
        (select count(*)::int from diet_completions c join diet_items i on i.id = c.item_id
-          where i.plan_day between current_date - 6 and current_date) as "done7"`
+          where i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "done7"`
   );
   return rows[0];
 }
@@ -28,7 +29,6 @@ async function overview() {
  *   growth        one row per day for the last 30 days: how many members there were, and how many joined
  *   recentMembers the latest people to join
  *   todayClasses  today's classes (in the gym's time zone) with how many places are booked
- *   pendingClaims prize claims waiting for the admin
  *   heat          workouts logged per day, last 12 weeks
  *   goals         how many members want to lose, keep or gain weight
  *   topMembers    the 3 with the most workouts this week
@@ -36,13 +36,13 @@ async function overview() {
  */
 async function dashboard() {
   const zone = env.gymTimeZone;
-  const [compare, growth, recent, classes, claims, heat, goals, top, load] = await Promise.all([
+  const [compare, growth, recent, classes, heat, goals, top, load] = await Promise.all([
     db.query(
       `select
          (select count(*)::int from members where role = 'member'
             and created_at >= now() - interval '14 days' and created_at < now() - interval '7 days') as "newMembersPrev7",
          (select count(distinct user_id)::int from workout_logs
-            where local_day between current_date - 13 and current_date - 7) as "activeMembersPrev7"`),
+            where local_day between ${GYM_TODAY} - 13 and ${GYM_TODAY} - 7) as "activeMembersPrev7"`),
     db.query(
       `with days as (select generate_series((now() at time zone $1)::date - 29, (now() at time zone $1)::date, interval '1 day')::date as day)
        select d.day::text as day,
@@ -61,7 +61,6 @@ async function dashboard() {
        from class_slots s
        where s.is_active and extract(dow from (now() at time zone $1))::int = any(s.weekdays)
        order by s.start_time limit 6`, [zone]),
-    db.query(`select count(*)::int as n from challenge_claims where status = 'pending'`),
     // Workouts logged per day over the last 12 weeks, for the activity heat map.
     db.query(
       `select local_day::text as day, count(*)::int as n from workout_logs
@@ -80,8 +79,12 @@ async function dashboard() {
               (select count(*)::int from client_assignments a where a.dietitian_id = d.user_id) as clients
        from members d where d.role = 'dietitian' order by clients desc, lower(d.name) limit 6`),
   ]);
+  const caseCounts = (await db.query(
+    `select count(*) filter (where status <> 'resolved')::int as open,
+            count(*) filter (where status = 'escalated')::int as escalated from cases`)).rows[0];
   return {
-    compare: compare.rows[0], growth: growth.rows, recentMembers: recent.rows, todayClasses: classes.rows, pendingClaims: claims.rows[0].n,
+    openCases: caseCounts.open, escalatedCases: caseCounts.escalated,
+    compare: compare.rows[0], growth: growth.rows, recentMembers: recent.rows, todayClasses: classes.rows,
     heat: heat.rows, goals: goals.rows, topMembers: top.rows, dietitianLoad: load.rows,
   };
 }
@@ -204,10 +207,10 @@ async function listMembers({ search, filter, limit, offset }) {
             b.goal, b.weight_kg::float8 as "weightKg", b.target_weight_kg::float8 as "targetWeightKg",
             d.user_id as "dietitianId", d.name as "dietitianName", d.email as "dietitianEmail",
             a.accepted_at as "acceptedAt",
-            (select count(*)::int from workout_logs w where w.user_id = m.user_id and w.local_day >= current_date - 6) as "workouts7",
-            (select count(*)::int from diet_items i where i.member_id = m.user_id and i.plan_day between current_date - 6 and current_date) as "planned7",
+            (select count(*)::int from workout_logs w where w.user_id = m.user_id and w.local_day >= ${GYM_TODAY} - 6) as "workouts7",
+            (select count(*)::int from diet_items i where i.member_id = m.user_id and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "planned7",
             (select count(*)::int from diet_completions c join diet_items i on i.id = c.item_id
-               where c.member_id = m.user_id and i.plan_day between current_date - 6 and current_date) as "done7",
+               where c.member_id = m.user_id and i.plan_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}) as "done7",
             count(*) over()::int as total
      from members m
      left join body_profiles b on b.user_id = m.user_id
