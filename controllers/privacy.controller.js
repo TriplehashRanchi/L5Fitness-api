@@ -48,6 +48,8 @@ const SECTIONS = [
   ['weeklyReviews', 'weekly_reviews', 'member_id', 'week_start desc'],
   ['community', 'cohort_members', 'member_id', 'joined_at desc'],
   ['badges', 'badges', 'member_id', 'earned_at desc'],
+  ['story', 'stories', 'member_id', null],
+  ['storyCheers', 'story_cheers', 'member_id', 'created_at desc'],
   ['calls', 'appointment_slots', 'member_id', 'starts_at desc'],
   ['family', 'family_members', 'member_id', 'joined_at desc'],
   ['consents', 'consents', 'member_id', 'id desc'],

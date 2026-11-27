@@ -264,11 +264,23 @@ async function mySummaries(req, res) {
   });
 }
 
-/** POST /me/summaries/:days/link → { url }: open it to read or save the PDF */
-async function mySummaryLink(req, res) {
+/** The number of days asked for, once the member's programme has reached it. */
+async function readyDays(req) {
   const days = readDays(req.params.days);
   const [start, today] = await Promise.all([progress.programmeStart(req.user.id), progress.gymToday()]);
   if (!start || addDays(start, days - 1) > today) throw new HttpError(409, 'NOT_YET', `Your day ${days} summary is ready on day ${days} of your programme.`);
+  return days;
+}
+
+/** GET /me/summaries/:days → { report }: what the PDF shows, for reading inside the app */
+async function mySummary(req, res) {
+  const days = await readyDays(req);
+  res.json({ report: await progress.summaryData(req.user.id, days) });
+}
+
+/** POST /me/summaries/:days/link → { url }: open it to read or save the PDF */
+async function mySummaryLink(req, res) {
+  const days = await readyDays(req);
   res.json(await linkFor(req.user.id, days, { forStaff: false }));
 }
 
@@ -280,7 +292,7 @@ async function clientSummaryLink(req, res) {
   res.json(await linkFor(id, days, { forStaff: true }));
 }
 
-/** GET /files/summary?t=...: the PDF itself. The link is its own proof, so no sign-in is needed. */
+/** GET /files/summary?t=...[&download=1]: the PDF itself. The link is its own proof, so no sign-in is needed. */
 async function summaryFile(req, res) {
   let payload;
   try {
@@ -297,7 +309,9 @@ async function summaryFile(req, res) {
     data.clinicalWithheld = true;
   }
   const pdf = await summaryPdf.render(data);
-  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="l5-day-${payload.d}-summary.pdf"`, 'Cache-Control': 'no-store' });
+  // ?download=1 asks the browser to save the file; without it the file is shown.
+  const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `${disposition}; filename="l5-day-${payload.d}-summary.pdf"`, 'Cache-Control': 'no-store' });
   res.send(pdf);
 }
 
@@ -340,6 +354,6 @@ module.exports = {
   myCheckins, saveCheckin,
   myWeek, tickAction, clientWeek, setActions, saveReview,
   clientMeasurements, addForClient, verifyReading,
-  mySummaries, mySummaryLink, clientSummaryLink, summaryFile,
+  mySummaries, mySummary, mySummaryLink, clientSummaryLink, summaryFile,
   myReminders, setReminders,
 };

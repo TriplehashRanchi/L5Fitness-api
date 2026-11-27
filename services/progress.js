@@ -56,9 +56,15 @@ async function daysDone(memberId, a, weekStart, weekEnd, goals, ticks) {
   }
 }
 
-/** The weekly result card for the week starting on Monday `weekStart`. `today` is the member's own date. */
-async function weekCard(memberId, weekStart, today) {
+/**
+ * The weekly result card for the week starting on Monday `weekStart`. `today` is the member's own date.
+ * `from` and `until` leave out what was logged outside those days: a summary's first and last weeks are
+ * only partly inside its period.
+ */
+async function weekCard(memberId, weekStart, today, { from = null, until = null } = {}) {
   const weekEnd = addDays(weekStart, 6);
+  const first = from && from > weekStart ? from : weekStart;
+  const last = until && until < weekEnd ? until : weekEnd;
   const [profile, goals, actions, ticks, review, nextActions] = await Promise.all([
     profiles.get(memberId),
     targets.effective(memberId),
@@ -71,7 +77,7 @@ async function weekCard(memberId, weekStart, today) {
   // Weight by weekly averages: this week and the three before it.
   const { rows: weights } = await db.query(
     'select local_day::text as day, weight_kg::float8 as w from weight_logs where user_id = $1 and local_day between $2 and $3',
-    [memberId, addDays(weekStart, -21), weekEnd]
+    [memberId, from ?? addDays(weekStart, -21), last]
   );
   const trend = [-21, -14, -7, 0].map((offset) => {
     const start = addDays(weekStart, offset);
@@ -88,7 +94,7 @@ async function weekCard(memberId, weekStart, today) {
   }
 
   // Waist, alongside weight.
-  const waistAll = (await measurements.list(memberId, { kinds: ['waist_cm'], untilDay: weekEnd, limit: 500 })).reverse();
+  const waistAll = (await measurements.list(memberId, { kinds: ['waist_cm'], untilDay: last, limit: 500 })).reverse();
   const waistInWeek = waistAll.filter((r) => r.day >= weekStart);
   const waistNow = waistInWeek.length ? waistInWeek[waistInWeek.length - 1].value : null;
   const waistFirst = waistAll[0]?.value ?? null;
@@ -96,7 +102,7 @@ async function weekCard(memberId, weekStart, today) {
   // The agreed actions, counted from what the member logged.
   const counted = [];
   for (const a of actions) {
-    const done = await daysDone(memberId, a, weekStart, weekEnd, goals, ticks);
+    const done = await daysDone(memberId, a, first, last, goals, ticks.filter((t) => t.day >= first && t.day <= last));
     counted.push({ ...a, done, ticks: a.metric === 'custom' ? ticks.filter((t) => t.actionId === a.id).map((t) => t.day) : undefined });
   }
   const daysLeft = today > weekEnd ? 0 : today < weekStart ? 7 : Math.round((dayToMs(weekEnd) - dayToMs(today)) / DAY_MS);
@@ -108,13 +114,13 @@ async function weekCard(memberId, weekStart, today) {
   const [plan, wellbeing, activity] = await Promise.all([
     db.query(
       `select count(*)::int planned, count(c.item_id)::int done from diet_items i left join diet_completions c on c.item_id = i.id
-       where i.member_id = $1 and i.plan_day between $2 and $3`, [memberId, weekStart, weekEnd]),
+       where i.member_id = $1 and i.plan_day between $2 and $3`, [memberId, first, last]),
     db.query(
       `select count(*)::int n, avg(sleep_hours)::float8 sleep, avg(energy)::float8 energy, avg(hunger)::float8 hunger, avg(stress)::float8 stress
-       from daily_checkins where member_id = $1 and local_day between $2 and $3`, [memberId, weekStart, weekEnd]),
+       from daily_checkins where member_id = $1 and local_day between $2 and $3`, [memberId, first, last]),
     db.query(
       `select (select count(distinct local_day)::int from workout_logs where user_id = $1 and local_day between $2 and $3) as workouts,
-              (select avg(steps)::float8 from step_logs where user_id = $1 and local_day between $2 and $3) as steps`, [memberId, weekStart, weekEnd]),
+              (select avg(steps)::float8 from step_logs where user_id = $1 and local_day between $2 and $3) as steps`, [memberId, first, last]),
   ]);
   const w = wellbeing.rows[0];
   return {
@@ -148,6 +154,21 @@ async function programmeStart(memberId) {
 }
 
 /**
+ * Where the member stands against their target weight. `percent` is how much of the way from the start to the
+ * target is covered, and `remaining` what is left; both are null when the numbers do not allow saying.
+ */
+function weightGoal(goal, start, current, target) {
+  if (current == null || target == null) return { remaining: null, percent: null, reached: false };
+  const gap = round1(Math.abs(current - target));
+  if (goal !== 'lose' && goal !== 'gain') return { remaining: gap, percent: null, reached: false };
+  const reached = goal === 'lose' ? current <= target : current >= target;
+  // A target on the wrong side of the start (above it when losing) has no "way" to measure.
+  const way = start == null ? 0 : goal === 'lose' ? start - target : target - start;
+  const covered = goal === 'lose' ? start - current : current - start;
+  return { remaining: reached ? 0 : gap, percent: way > 0 ? Math.round(Math.max(0, Math.min(1, covered / way)) * 100) : null, reached };
+}
+
+/**
  * Everything the summary shows, with each number kept under where it came from:
  *   selfReported   what the member typed or weighed themselves
  *   deviceDerived  what the phone's health app counted (steps)
@@ -162,15 +183,25 @@ async function summaryData(memberId, days) {
 
   const [profile, who] = await Promise.all([profiles.get(memberId), db.query('select name from members where user_id = $1', [memberId])]);
   const weeks = [];
-  for (let ws = mondayOf(start); ws <= end; ws = addDays(ws, 7)) weeks.push(await weekCard(memberId, ws, end));
+  for (let ws = mondayOf(start); ws <= end; ws = addDays(ws, 7)) weeks.push(await weekCard(memberId, ws, end, { from: start, until: end }));
 
-  const [allMeasures, steps, checkins, reviews] = await Promise.all([
+  const goals = await targets.effective(memberId);
+  const [allMeasures, steps, checkins, reviews, logged] = await Promise.all([
     measurements.list(memberId, { sinceDay: start, untilDay: end, limit: 500 }),
-    db.query('select count(*)::int n, avg(steps)::float8 a from step_logs where user_id = $1 and local_day between $2 and $3', [memberId, start, end]),
+    db.query('select count(*)::int n, avg(steps)::float8 a, count(*) filter (where steps >= $4)::int met from step_logs where user_id = $1 and local_day between $2 and $3', [memberId, start, end, goals.steps]),
     db.query(
       `select count(*)::int n, avg(sleep_hours)::float8 sleep, avg(energy)::float8 energy, avg(hunger)::float8 hunger, avg(stress)::float8 stress
        from daily_checkins where member_id = $1 and local_day between $2 and $3`, [memberId, start, end]),
     weekly.reviewsBetween(memberId, mondayOf(start), end),
+    // The days on which water, meals and weigh-ins were logged.
+    db.query(
+      `select
+         (select count(*)::int from (select local_day from water_logs where user_id = $1 and local_day between $2 and $3 group by local_day) d) as "waterDays",
+         (select count(*)::int from (select local_day from water_logs where user_id = $1 and local_day between $2 and $3 group by local_day having sum(amount_ml) >= $4) d) as "waterMet",
+         (select avg(ml)::float8 from (select sum(amount_ml) ml from water_logs where user_id = $1 and local_day between $2 and $3 group by local_day) d) as "waterAvg",
+         (select count(distinct local_day)::int from meals where user_id = $1 and local_day between $2 and $3) as "mealDays",
+         (select count(*)::int from weight_logs where user_id = $1 and local_day between $2 and $3) as "weighIns"`,
+      [memberId, start, end, goals.waterMl]),
   ]);
 
   const firstWeight = weeks.map((w) => w.weight.trend[3]).find((t) => t.avg != null)?.avg ?? profile?.startWeightKg ?? null;
@@ -178,20 +209,39 @@ async function summaryData(memberId, days) {
   const agreed = weeks.reduce((a, w) => ({ completed: a.completed + w.agreed.completed, total: a.total + w.agreed.total }), { completed: 0, total: 0 });
   const plan = weeks.reduce((a, w) => ({ planned: a.planned + w.plan.planned, done: a.done + w.plan.done }), { planned: 0, done: 0 });
   const c = checkins.rows[0];
+  const l = logged.rows[0];
+  const startKg = profile?.startWeightKg ?? firstWeight;
+  const currentKg = lastWeek?.weight.current ?? null;
+  const changeKg = currentKg != null && startKg != null ? round1(currentKg - startKg) : null;
+  const bmi = (kg) => (kg != null && profile?.heightCm ? round1(kg / (profile.heightCm / 100) ** 2) : null);
 
   return {
     name: who.rows[0]?.name ?? '',
     days, dayNumber, start, end, generatedOn: today,
     goal: profile?.goal ?? null,
     weight: {
-      start: profile?.startWeightKg ?? firstWeight, current: lastWeek?.weight.current ?? null, target: profile?.targetWeightKg ?? null,
-      change: lastWeek?.weight.current != null && (profile?.startWeightKg ?? firstWeight) != null ? round1(lastWeek.weight.current - (profile?.startWeightKg ?? firstWeight)) : null,
+      start: startKg, current: currentKg, target: profile?.targetWeightKg ?? null,
+      change: changeKg,
+      ...weightGoal(profile?.goal ?? null, startKg, currentKg, profile?.targetWeightKg ?? null),
+      // The average change in a week, once there are two weeks to speak of.
+      perWeek: changeKg != null && dayNumber >= 14 ? round1((changeKg / dayNumber) * 7) : null,
+      weighIns: l.weighIns,
       weekly: weeks.map((w) => ({ weekStart: w.weekStart, avg: w.weight.trend[3].avg, weighIns: w.weight.trend[3].weighIns })),
     },
     waist: (() => {
       const waist = allMeasures.filter((m) => m.kind === 'waist_cm').reverse();
       return { first: waist[0]?.value ?? null, last: waist[waist.length - 1]?.value ?? null, readings: waist.length };
     })(),
+    bmi: { start: bmi(startKg), current: bmi(currentKg) },
+    habits: {
+      water: { days: l.waterDays, met: l.waterMet, avgMl: l.waterAvg == null ? null : Math.round(l.waterAvg), goalMl: goals.waterMl },
+      steps: { days: steps.rows[0].n, met: steps.rows[0].met, goal: goals.steps },
+      mealDays: l.mealDays,
+    },
+    weeks: weeks.map((w) => ({
+      weekStart: w.weekStart, weight: w.weight.trend[3].avg, steps: w.activity.avgSteps, checkins: w.wellbeing.checkins,
+      completed: w.agreed.completed, total: w.agreed.total, mealPercent: w.plan.percent,
+    })),
     adherence: {
       agreed, agreedPercent: agreed.total ? Math.round((agreed.completed / agreed.total) * 100) : null,
       plan, planPercent: plan.planned ? Math.round((plan.done / plan.planned) * 100) : null,

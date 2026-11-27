@@ -22,6 +22,7 @@ const membershipController = require('../controllers/membership.controller');
 const communityController = require('../controllers/community.controller');
 const sessionController = require('../controllers/session.controller');
 const familyController = require('../controllers/family.controller');
+const storyController = require('../controllers/story.controller');
 const foodController = require('../controllers/food.controller');
 const metrics = require('../services/metrics');
 const { auditMember } = require('../middleware/audit');
@@ -83,6 +84,7 @@ router.put('/me/checkins/:day', progressController.saveCheckin);
 router.get('/me/week', progressController.myWeek);
 router.put('/me/week/actions/:aid/tick', progressController.tickAction);
 router.get('/me/summaries', progressController.mySummaries);
+router.get('/me/summaries/:days', progressController.mySummary);
 router.post('/me/summaries/:days/link', progressController.mySummaryLink);
 router.get('/me/reminders', progressController.myReminders);
 router.put('/me/reminders', progressController.setReminders);
@@ -98,6 +100,12 @@ router.post('/me/community/leave', communityController.leave);
 router.post('/me/missions/:mid/join', communityController.joinMission);
 router.delete('/me/missions/:mid/join', communityController.leaveMission);
 router.get('/me/milestones', communityController.milestones);
+
+// Testimonials on Home (the admin adds them): read them and cheer
+router.get('/stories', storyController.home);
+router.get('/stories/:id/video', storyController.video);
+router.post('/stories/:id/cheer', storyController.cheer);
+router.delete('/stories/:id/cheer', storyController.uncheer);
 
 // Booked calls with the dietitian, and live group sessions
 router.get('/me/calls', sessionController.myCalls);
@@ -221,6 +229,10 @@ router.delete('/admin/cohorts/:id/people/:memberId', communityController.removeP
 router.get('/admin/missions', communityController.listMissions);
 router.post('/admin/missions', communityController.createMission);
 router.put('/admin/missions/:id', communityController.updateMission);
+router.get('/admin/stories', storyController.list);
+router.post('/admin/stories', storyController.add);
+router.post('/admin/stories/video', storyController.startUpload);
+router.delete('/admin/stories/:id', storyController.remove);
 router.get('/admin/foods', foodController.adminList);
 router.post('/admin/foods', foodController.create);
 router.put('/admin/foods/:id', foodController.update);

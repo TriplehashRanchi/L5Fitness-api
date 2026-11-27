@@ -88,8 +88,8 @@ async function addWeight(userId, weightKg, day) {
   });
 }
 
-/** Newest first. */
-async function weightHistory(userId, limit = 60) {
+/** Newest first. Enough for well over a year of weighing in most days: the app's graph looks back through all of it. */
+async function weightHistory(userId, limit = 500) {
   const { rows } = await db.query(
     `select id, weight_kg::float8 as "weightKg", local_day::text as day from weight_logs
      where user_id = $1 order by local_day desc, created_at desc limit $2`,
