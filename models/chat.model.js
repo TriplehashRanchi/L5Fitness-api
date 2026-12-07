@@ -167,7 +167,19 @@ async function staffThreads() {
   return rows;
 }
 
+/** For a member's list of chats: the last thing said in their thread and how many of the dietitian's messages they have not read. Marks nothing read. */
+async function memberSummary(threadId) {
+  const { rows } = await db.query(
+    `select l.body, l.created_at as "createdAt", l.sender_role as "from",
+       (select count(*)::int from chat_messages where thread_id = $1 and sender_role <> 'member' and read_at is null) as unread
+     from (select 1) x left join lateral (select body, created_at, sender_role from chat_messages where thread_id = $1 order by created_at desc limit 1) l on true`,
+    [threadId]);
+  const r = rows[0];
+  return { last: r.body ? { body: r.body, createdAt: r.createdAt, mine: r.from === 'member' } : null, unread: r.unread };
+}
+
 module.exports = {
+  memberSummary,
   clientThread, staffThread, getThread, threadIdsOfMember,
   list, add, markRead, lastSeen, sentLastMinute,
   unreadFromClients, unreadFromAdmin, staffThreads, clientThreads, staffSummary,

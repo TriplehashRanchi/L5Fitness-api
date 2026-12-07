@@ -22,8 +22,12 @@ async function setConsent(req, res) {
   const now = await consents.current(req.user.id);
   // Saving the same answer again is not a change.
   if (now[purpose]?.granted !== granted) await consents.set(req.user.id, purpose, granted);
-  // Taking back the community consent removes them from their group and every leaderboard at once.
-  if (purpose === 'community' && !granted) await require('../models/community.model').leave(req.user.id);
+  // Taking back the community consent removes them from every community and leaderboard at once.
+  if (purpose === 'community' && !granted) {
+    const community = require('../models/community.model');
+    const left = await community.leaveAll(req.user.id);
+    require('../services/realtime').leaveGroups(req.user.id, await community.groupIdsOf(left));
+  }
   res.json({ version: consents.VERSION, consents: await consents.current(req.user.id) });
 }
 
@@ -44,9 +48,12 @@ const SECTIONS = [
   ['pauses', 'health_pauses', 'member_id', 'started_at desc'],
   ['measurements', 'measurements', 'member_id', 'local_day desc'],
   ['checkins', 'daily_checkins', 'member_id', 'local_day desc'],
+  ['coachNotes', 'ai_member_notes', 'member_id', 'created_at desc'],
   ['weeklyActions', 'weekly_actions', 'member_id', 'week_start desc'],
   ['weeklyReviews', 'weekly_reviews', 'member_id', 'week_start desc'],
-  ['community', 'cohort_members', 'member_id', 'joined_at desc'],
+  ['community', 'cohort_members', 'member_id', 'created_at desc'],
+  ['communityName', 'community_profiles', 'member_id', null],
+  ['communityMessages', 'cohort_messages', 'member_id', 'created_at desc'],
   ['badges', 'badges', 'member_id', 'earned_at desc'],
   ['story', 'stories', 'member_id', null],
   ['storyCheers', 'story_cheers', 'member_id', 'created_at desc'],

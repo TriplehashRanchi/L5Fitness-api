@@ -11,6 +11,8 @@ const weekly = require('../models/weekly.model');
 const consents = require('../models/consent.model');
 const notifications = require('../models/notification.model');
 const progress = require('../services/progress');
+const wellbeing = require('../services/wellbeing');
+const { fromRequest } = require('../services/language');
 const summaryPdf = require('../services/summary-pdf');
 const { record } = require('../middleware/audit');
 const { requireClient } = require('./diet.controller');
@@ -118,15 +120,69 @@ async function myCheckins(req, res) {
   res.json({ checkins: await weekly.checkins(req.user.id, addDays(to, -(days - 1)), to) });
 }
 
-/** PUT /me/checkins/:day { sleepHours?, sleepQuality?, energy?, hunger?, stress? }: every answer is optional. */
+/** One standard drink, in ml, by kind (about 10-14 g of alcohol). */
+const DRINK_ML = { beer: 330, wine: 150, spirits: 30 };
+
+/**
+ * PUT /me/checkins/:day { sleepHours?, sleepQuality?, energy?, hunger?, stress?, alcoholMl?, alcoholType?, alcoholDrinks? }:
+ * every answer is optional. Alcohol is given as ml and kind (beer, wine, spirits); the drinks count is worked out from them.
+ * Older apps send alcoholDrinks only.
+ */
 async function saveCheckin(req, res) {
   readToday(req.params.day, 'day');
   const b = req.body ?? {};
   const fields = {};
   if (b.sleepHours !== undefined) fields.sleepHours = b.sleepHours === null ? null : readNumber(b.sleepHours, 'sleepHours', 0, 24);
   for (const k of ['sleepQuality', 'energy', 'hunger', 'stress']) if (b[k] !== undefined) fields[k] = readScale(b[k], k);
+  // Drinks in the last 24 hours (0 = none); null = not answered.
+  if (b.alcoholDrinks !== undefined) {
+    if (b.alcoholDrinks !== null && (!Number.isInteger(b.alcoholDrinks) || b.alcoholDrinks < 0 || b.alcoholDrinks > 30))
+      throw new HttpError(400, 'INVALID_NUMBER', '"alcoholDrinks" must be a whole number from 0 to 30.');
+    fields.alcoholDrinks = b.alcoholDrinks;
+  }
+  if (b.alcoholMl !== undefined) {
+    if (b.alcoholMl === null) Object.assign(fields, { alcoholMl: null, alcoholType: null, alcoholDrinks: null });
+    else {
+      if (!Number.isInteger(b.alcoholMl) || b.alcoholMl < 0 || b.alcoholMl > 5000)
+        throw new HttpError(400, 'INVALID_NUMBER', '"alcoholMl" must be a whole number from 0 to 5000.');
+      const type = b.alcoholMl === 0 ? null : b.alcoholType ?? 'beer';
+      if (type && !DRINK_ML[type]) throw new HttpError(400, 'INVALID_VALUE', '"alcoholType" must be beer, wine or spirits.');
+      fields.alcoholMl = b.alcoholMl;
+      fields.alcoholType = type;
+      fields.alcoholDrinks = b.alcoholMl === 0 ? 0 : Math.min(30, Math.max(1, Math.round(b.alcoholMl / DRINK_ML[type])));
+    }
+  }
   if (!Object.keys(fields).length) throw new HttpError(400, 'INVALID_VALUE', 'Answer at least one question.');
-  res.json({ checkin: await weekly.saveCheckin(req.user.id, req.params.day, fields) });
+  const checkin = await weekly.saveCheckin(req.user.id, req.params.day, fields);
+  // Several hard days in a row open a case for staff: look straight away rather than at the next run.
+  require('../services/rules').refreshMember(req.user.id);
+  res.json({ checkin });
+}
+
+// ── How you've been (member) ──────────────────────────────────────────────────────────────────
+
+/** GET /me/wellbeing?today=YYYY-MM-DD: the last 30 days of check-ins, the week against last week, links, and the kept read. */
+async function myWellbeing(req, res) {
+  const today = readToday(req.query.today, 'today');
+  res.json(await wellbeing.overview(req.user.id, today, fromRequest(req)));
+}
+
+const reading = new Set(); // members whose read is being written right now: a second tap waits for the first
+/** POST /me/wellbeing/read { today }: writes L5 Coach's read if it is due (otherwise returns the kept one). */
+async function wellbeingRead(req, res) {
+  const today = readToday(req.body?.today, 'today');
+  if (reading.has(req.user.id)) throw new HttpError(409, 'BUSY', 'L5 Coach is already reading your check-ins. Try again in a moment.');
+  reading.add(req.user.id);
+  try {
+    const out = await wellbeing.writeRead(req.user.id, today, fromRequest(req));
+    res.json(out);
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    console.error('[wellbeing] could not write the read:', err.status ?? '', err.message);
+    throw new HttpError(502, 'AI_FAILED', 'L5 Coach could not read your check-ins just now. Try again later.');
+  } finally {
+    reading.delete(req.user.id);
+  }
 }
 
 // ── The week (member) ────────────────────────────────────────────────────────────────────────
@@ -351,7 +407,7 @@ async function setReminders(req, res) {
 
 module.exports = {
   myMeasurements, addMine, updateMine, removeMine,
-  myCheckins, saveCheckin,
+  myCheckins, saveCheckin, myWellbeing, wellbeingRead,
   myWeek, tickAction, clientWeek, setActions, saveReview,
   clientMeasurements, addForClient, verifyReading,
   mySummaries, mySummary, mySummaryLink, clientSummaryLink, summaryFile,

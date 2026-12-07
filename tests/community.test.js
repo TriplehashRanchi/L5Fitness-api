@@ -20,7 +20,7 @@ stub('../services/db', db);
 stub('../services/admin-session', { ADMIN_ID: 'local-admin', verify: async () => null });
 stub('../services/firebase-auth', { getSession: async () => null });
 stub('../services/storage', { signDownload: async () => null });
-stub('../services/realtime', { resetMember: async () => {} });
+stub('../services/realtime', { resetMember: async () => {}, leaveGroups: () => {}, closeGroup: () => {}, groupMessage: () => {}, groupDeleted: () => {}, isOnline: () => false });
 const sent = [];
 stub('../models/notification.model', { create: async (n) => { sent.push(n); return { id: String(sent.length) }; }, tokensFor: async () => [], recordResult: async () => {} });
 const admin = require('../models/admin.model');
@@ -64,46 +64,76 @@ before(async () => {
 });
 after(async () => { await pool.end(); await bootstrap.query(`drop schema if exists ${schema} cascade`); await bootstrap.end(); });
 
-test('cohorts and missions are written by the admin and checked', async () => {
+test('communities and missions are written by the admin and checked', async () => {
   const admin1 = (body) => req('local-admin', { role: 'admin', body });
   await assert.rejects(invoke(cc.createCohort, admin1({ name: '' })), { code: 'INVALID_NAME' });
-  await assert.rejects(invoke(cc.createCohort, admin1({ name: 'X', region: 'mars' })), { code: 'INVALID_VALUE' });
-  cohort = (await invoke(cc.createCohort, admin1({ name: 'Kerala Mornings', region: 'kerala' }))).data.cohort;
+  await assert.rejects(invoke(cc.createCohort, admin1({ name: 'X', joinMode: 'secret' })), { code: 'INVALID_VALUE' });
+  await assert.rejects(invoke(cc.createCohort, admin1({ name: 'X', audience: { goals: ['fly'] } })), { code: 'INVALID_VALUE' });
+  await assert.rejects(invoke(cc.createCohort, admin1({ name: 'X', hosts: ['m1'] })), { code: 'INVALID_VALUE' }, 'hosts are dietitians');
+  cohort = (await invoke(cc.createCohort, admin1({ name: 'Kerala Mornings', audience: { goals: ['lose'] }, hosts: ['d1'] }))).data.cohort;
+  assert.deepEqual(cohort.hosts.map((h) => h.id), ['d1']);
   await assert.rejects(invoke(cc.createMission, admin1({ title: 'Steps', metric: 'weight_loss', goal: 5, startsOn: addDays(today, -1), endsOn: addDays(today, 5) })), { code: 'INVALID_VALUE' });
   await assert.rejects(invoke(cc.createMission, admin1({ title: 'Steps', metric: 'steps', goal: 5, startsOn: addDays(today, 5), endsOn: addDays(today, 1) })), { code: 'INVALID_DATE' });
   mission = (await invoke(cc.createMission, admin1({ title: '50,000 steps this week', metric: 'steps', goal: 50000, startsOn: addDays(today, -3), endsOn: addDays(today, 3), cohortId: cohort.id }))).data.mission;
   assert.equal(mission.metric, 'steps');
 });
 
-test('joining is opt-in, uses a chosen name nobody else in the group has, and shows only counts', async () => {
+test('the audience decides who sees a community; joining is opt-in under one name nobody else has', async () => {
+  // A community for people who want to gain weight: nobody here (all want to lose) sees it.
+  const gain = (await invoke(cc.createCohort, req('local-admin', { role: 'admin', body: { name: 'Gainers', audience: { goals: ['gain'] } } }))).data.cohort;
   const before = (await invoke(cc.mine, as('m1'))).data;
-  assert.equal(before.joined, false);
+  assert.equal(before.profile, null);
   assert.equal(before.suggestedName, 'Anu');
-  assert.equal(before.cohorts.length, 1);
+  assert.deepEqual(before.discover.map((c) => c.id), [cohort.id]);
+  await assert.rejects(invoke(cc.join, as('m1', { params: { id: gain.id }, body: { displayName: 'Anu', agree: true } })), { code: 'NOT_FOR_YOU' });
 
-  const join = (id, body) => invoke(cc.join, as(id, { body }));
-  await assert.rejects(join('m1', { cohortId: cohort.id, displayName: 'A' }), { code: 'INVALID_NAME' });
-  await assert.rejects(join('m1', { cohortId: cohort.id, displayName: '<script>' }), { code: 'INVALID_NAME' });
-  await assert.rejects(join('m1', { cohortId: cohort.id, displayName: 'Anu' }), { code: 'CONSENT_REQUIRED' });
-  await join('m1', { cohortId: cohort.id, displayName: 'Anu', agree: true });
-  await assert.rejects(join('m2', { cohortId: cohort.id, displayName: 'anu', agree: true }), { code: 'NAME_TAKEN' });
-  await join('m2', { cohortId: cohort.id, displayName: 'Biju T', agree: true });
-  await join('m3', { cohortId: cohort.id, displayName: 'Chitra', agree: true });
+  const join = (id, body) => invoke(cc.join, as(id, { params: { id: cohort.id }, body }));
+  await assert.rejects(join('m1', { displayName: 'A' }), { code: 'INVALID_NAME' });
+  await assert.rejects(join('m1', { displayName: '<script>' }), { code: 'INVALID_NAME' });
+  await assert.rejects(join('m1', {}), { code: 'NAME_REQUIRED' });
+  await assert.rejects(join('m1', { displayName: 'Anu' }), { code: 'CONSENT_REQUIRED' });
+  await join('m1', { displayName: 'Anu', agree: true });
+  await assert.rejects(join('m2', { displayName: 'anu', agree: true }), { code: 'NAME_TAKEN' });
+  await join('m2', { displayName: 'Biju T', agree: true });
+  await join('m3', { displayName: 'Chitra', agree: true });
 
   const state = (await invoke(cc.mine, as('m1'))).data;
-  assert.equal(state.joined, true);
   assert.equal(state.consentGranted, true);
-  assert.equal(state.displayName, 'Anu');
-  assert.equal(state.cohort.members, 3);
-  assert.equal(state.missions.length, 1);
+  assert.equal(state.profile.displayName, 'Anu');
+  assert.equal(state.communities[0].members, 3);
+  assert.equal(state.discover.length, 0);
+  const detail = (await invoke(cc.detail, as('m1', { params: { id: cohort.id } }))).data;
+  assert.equal(detail.missions.length, 1);
+});
+
+test('ask to join and invite only: a host approves and invites, the member decides', async () => {
+  const mk = (body) => invoke(cc.createCohort, req('local-admin', { role: 'admin', body: { hosts: ['d1'], ...body } }));
+  const ask = (await mk({ name: 'Ask first', joinMode: 'request' })).data.cohort;
+  const secret = (await mk({ name: 'Invited', joinMode: 'invite' })).data.cohort;
+  assert.equal((await invoke(cc.mine, as('m1'))).data.discover.some((c) => c.id === secret.id), false, 'invite-only is hidden');
+  await assert.rejects(invoke(cc.join, as('m1', { params: { id: secret.id } })), { code: 'COMMUNITY_NOT_FOUND' });
+
+  const asked = (await invoke(cc.join, as('m1', { params: { id: ask.id } }))).data;
+  assert.deepEqual(asked.requested.map((c) => c.id), [ask.id]);
+  await invoke(cc.approve, req('d1', { params: { cohortId: ask.id, memberId: 'm1' } }));
+  assert.ok((await invoke(cc.mine, as('m1'))).data.communities.some((c) => c.id === ask.id), 'in two communities now');
+  await assert.rejects(invoke(cc.staffDetail, req('d2', { params: { cohortId: ask.id } })), { code: 'COMMUNITY_NOT_FOUND' }, 'only its hosts');
+
+  await invoke(cc.invite, req('d1', { params: { cohortId: secret.id }, body: { memberIds: ['m1', 'm2'] } }));
+  const inv = (await invoke(cc.mine, as('m1'))).data.invitations;
+  assert.deepEqual(inv.map((c) => c.id), [secret.id], 'm1 is d1\'s client, so the invitation reaches them');
+  await invoke(cc.accept, as('m1', { params: { id: secret.id } }));
+  assert.ok((await invoke(cc.mine, as('m1'))).data.communities.some((c) => c.id === secret.id));
+  assert.equal((await invoke(cc.mine, as('m2'))).data.invitations.length, 0, 'd1 cannot invite someone else\'s client');
 });
 
 test('a mission ranks people by what they did, names only; someone who is unwell is not ranked', async () => {
   const joinM = (id) => invoke(cc.joinMission, as(id, { params: { mid: mission.id } }));
   for (const id of ['m1', 'm2', 'm3']) await joinM(id);
   await query("insert into step_logs (user_id, local_day, steps) values ('m1', $1, 30000), ('m1', $2, 25000), ('m2', $1, 12000), ('m3', $1, 40000)", [addDays(today, -1), addDays(today, -2)]);
+  const boardOf = async (id) => (await invoke(cc.detail, as(id, { params: { id: cohort.id } }))).data.missions[0].board;
 
-  let board = (await invoke(cc.mine, as('m2'))).data.missions[0].board;
+  let board = await boardOf('m2');
   assert.deepEqual(board.top.map((r) => [r.rank, r.name, r.value]), [[1, 'Anu', 55000], [2, 'Chitra', 40000], [3, 'Biju T', 12000]]);
   assert.equal(board.top.find((r) => r.you).name, 'Biju T');
   assert.equal(board.reached, 1);
@@ -113,7 +143,7 @@ test('a mission ranks people by what they did, names only; someone who is unwell
 
   // Chitra is ill: her plan is paused, so she is not on the list (and says nothing about why).
   await invoke(clinical.startMine, as('m3', { body: { reason: 'illness' } }));
-  board = (await invoke(cc.mine, as('m2'))).data.missions[0].board;
+  board = await boardOf('m2');
   assert.deepEqual(board.top.map((r) => r.name), ['Anu', 'Biju T']);
   assert.equal(board.onBreak, 1);
   assert.equal(board.top.find((r) => r.name === 'Biju T').rank, 2);
@@ -123,18 +153,17 @@ test('a mission ranks people by what they did, names only; someone who is unwell
   await query("delete from health_pauses where member_id = 'm3'");
 });
 
-test('taking back the consent removes someone from the group and its leaderboards', async () => {
+test('taking back the consent removes someone from every community and leaderboard', async () => {
   await invoke(privacy.setConsent, as('m2', { body: { purpose: 'community', granted: false } }));
-  const gone = (await invoke(cc.mine, as('m2'))).data;
-  assert.equal(gone.joined, false);
-  const board = (await invoke(cc.mine, as('m1'))).data.missions[0].board;
+  assert.equal((await invoke(cc.mine, as('m2'))).data.communities.length, 0);
+  const board = (await invoke(cc.detail, as('m1', { params: { id: cohort.id } }))).data.missions[0].board;
   assert.deepEqual(board.top.map((r) => r.name), ['Anu', 'Chitra']);
   assert.equal((await query("select count(*)::int n from mission_joins where member_id = 'm2'")).rows[0].n, 0);
 
-  // The admin can also remove a name that is not fit to show.
-  await invoke(cc.removePerson, req('local-admin', { role: 'admin', params: { id: cohort.id, memberId: 'm3' } }));
-  assert.equal((await invoke(cc.mine, as('m3'))).data.joined, false);
-  await assert.rejects(invoke(cc.removePerson, req('local-admin', { role: 'admin', params: { id: cohort.id, memberId: 'm3' } })), { code: 'NOT_FOUND' });
+  // The admin (or a host) can also remove someone.
+  await invoke(cc.removePerson, req('local-admin', { role: 'admin', params: { cohortId: cohort.id, memberId: 'm3' } }));
+  assert.equal((await invoke(cc.mine, as('m3'))).data.communities.length, 0);
+  await assert.rejects(invoke(cc.removePerson, req('local-admin', { role: 'admin', params: { cohortId: cohort.id, memberId: 'm3' } })), { code: 'NOT_FOUND' });
 });
 
 test('milestones celebrate actions: first step, streaks, steps, a mission; each earned once', async () => {

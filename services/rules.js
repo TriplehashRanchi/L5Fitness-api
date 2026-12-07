@@ -49,6 +49,10 @@ const TRIGGERS = {
     label: 'Followed under half the plan', severity: 'normal',
     playbook: 'Find the barrier (time, food, taste, family, energy) and revise the plan so it fits their week. Do not just push harder.',
   },
+  wellbeing_low: {
+    label: 'Hard days this week', severity: 'normal',
+    playbook: 'From their own check-ins: several days of very short sleep, no energy, high stress or heavy drinking. Call or message to ask how they are, without judging. Ease the plan for a while (L5 Coach makes AI plans lighter by itself). Suggest a doctor if it goes on, or for drinking, sleep or mood problems.',
+  },
   renewal_due: {
     label: 'Membership ends soon', severity: 'low',
     playbook: 'Start with their progress, not with selling: go through the week and the day summaries together. Only if they want to carry on, talk about renewing. Never use a health worry to push a plan.',
@@ -90,6 +94,10 @@ const SIGNALS = `
             or coalesce(b.has_injury, false) or coalesce(b.has_restriction, false) or coalesce(b.takes_medication, false))) as "needsReview",
          (select max(ms.ends_on) - ${GYM_TODAY} from memberships ms where ms.member_id = m.user_id and ms.status = 'active'
             and ms.ends_on >= ${GYM_TODAY} and ms.cancel_requested_at is null) as "daysToEnd",
+         (select count(*)::int from daily_checkins k where k.member_id = m.user_id and k.local_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}
+            and (k.sleep_hours < 5 or k.energy = 1 or k.stress = 5 or k.alcohol_drinks >= 5)) as "hardDays",
+         (select count(*)::int from daily_checkins k where k.member_id = m.user_id and k.local_day between ${GYM_TODAY} - 6 and ${GYM_TODAY}
+            and k.alcohol_drinks >= 5) as "heavyDrinkDays",
          l.state as "oldState", l.since as "oldSince"
   from members m
   join body_profiles b on b.user_id = m.user_id and b.share_with_dietitian
@@ -145,6 +153,9 @@ function triggersFor(s, now) {
   // Quiet for a month or more: a lifecycle stage ("churned"), not a case.
   if ((last ?? started) < now - CHURN_DAYS * DAY) return out;
 
+  // Several hard days in the member's own check-ins: someone should ask how they are (with or without a dietitian).
+  if (s.hardDays >= 3) add('wellbeing_low', `${s.hardDays} hard days in the last 7 check-ins (very short sleep, no energy, high stress or heavy drinking)${s.heavyDrinkDays ? `, ${s.heavyDrinkDays} with 5 or more drinks` : ''}.`);
+
   if (renewal) add('renewal_due', `The membership ends in ${s.daysToEnd} day${s.daysToEnd === 1 ? '' : 's'}.`);
 
   if (last == null) {
@@ -174,7 +185,8 @@ function lifecycleFor(s, desired, now) {
   const last = s.lastActionAt ? new Date(s.lastActionAt).getTime() : null;
   if ((last ?? started) < now - CHURN_DAYS * DAY) return 'churned';
   // A membership ending soon says nothing about how the member is doing, so it does not make them "at risk".
-  const engagement = desired.some((d) => !TRIGGERS[d.trigger].clinical && d.trigger !== 'renewal_due');
+  // Hard days in their check-ins are about how they feel, not how engaged they are: not "at risk" either.
+  const engagement = desired.some((d) => !TRIGGERS[d.trigger].clinical && d.trigger !== 'renewal_due' && d.trigger !== 'wellbeing_low');
   if (last == null) return engagement ? 'at_risk' : 'new';
   if (engagement) return 'at_risk';
   const reached = s.goal === 'maintain' || (s.goal === 'lose' && s.weight <= s.target) || (s.goal === 'gain' && s.weight >= s.target);

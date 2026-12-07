@@ -45,13 +45,13 @@ async function setPushEnabled(userId, enabled) {
   await db.query('update members set push_enabled = $2 where user_id = $1', [userId, enabled]);
 }
 
-async function create({ sender, audience, title, body, screen, userIds }) {
+async function create({ sender, audience, title, body, screen, kind = 'general', userIds }) {
   return db.transaction(async (client) => {
     const { rows } = await client.query(
-      `insert into notifications (sender_id, sender_role, sender_name, audience, title, body, screen, recipient_count)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)
-       returning id, audience, title, body, screen, recipient_count as "recipientCount", created_at as "createdAt"`,
-      [sender.id, sender.role, sender.name, audience, title, body, screen, userIds.length]
+      `insert into notifications (sender_id, sender_role, sender_name, audience, title, body, screen, kind, recipient_count)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       returning id, audience, title, body, screen, kind, recipient_count as "recipientCount", created_at as "createdAt"`,
+      [sender.id, sender.role, sender.name, audience, title, body, screen, kind, userIds.length]
     );
     const notification = rows[0];
     if (userIds.length) {
@@ -94,7 +94,7 @@ async function recordResult(id, { sent, failed }) {
 
 async function inbox(userId, { before, limit = 30 }) {
   const { rows } = await db.query(
-    `select n.id, n.title, n.body, n.screen, n.sender_name as "from", n.sender_role as "fromRole",
+    `select n.id, n.title, n.body, n.screen, n.kind, n.sender_name as "from", n.sender_role as "fromRole",
             n.created_at as "createdAt", (r.read_at is not null) as read
      from notification_recipients r join notifications n on n.id = r.notification_id
      where r.user_id = $1 and ($2::timestamptz is null or n.created_at < $2::timestamptz)

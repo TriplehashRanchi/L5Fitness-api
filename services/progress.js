@@ -116,7 +116,8 @@ async function weekCard(memberId, weekStart, today, { from = null, until = null 
       `select count(*)::int planned, count(c.item_id)::int done from diet_items i left join diet_completions c on c.item_id = i.id
        where i.member_id = $1 and i.plan_day between $2 and $3`, [memberId, first, last]),
     db.query(
-      `select count(*)::int n, avg(sleep_hours)::float8 sleep, avg(energy)::float8 energy, avg(hunger)::float8 hunger, avg(stress)::float8 stress
+      `select count(*)::int n, avg(sleep_hours)::float8 sleep, avg(energy)::float8 energy, avg(hunger)::float8 hunger, avg(stress)::float8 stress,
+              sum(alcohol_drinks)::int drinks, count(*) filter (where alcohol_drinks > 0)::int "drinkDays"
        from daily_checkins where member_id = $1 and local_day between $2 and $3`, [memberId, first, last]),
     db.query(
       `select (select count(distinct local_day)::int from workout_logs where user_id = $1 and local_day between $2 and $3) as workouts,
@@ -134,7 +135,9 @@ async function weekCard(memberId, weekStart, today, { from = null, until = null 
     waist: { baseline: waistFirst, current: waistNow, change: waistNow != null && waistFirst != null ? round1(waistNow - waistFirst) : null, readings: waistInWeek.length },
     actions: counted, agreed,
     plan: { planned: plan.rows[0].planned, done: plan.rows[0].done, percent: plan.rows[0].planned ? Math.round((plan.rows[0].done / plan.rows[0].planned) * 100) : null },
-    wellbeing: w.n ? { checkins: w.n, sleepHours: round1(w.sleep), energy: round1(w.energy), hunger: round1(w.hunger), stress: round1(w.stress) } : { checkins: 0, sleepHours: null, energy: null, hunger: null, stress: null },
+    wellbeing: w.n
+      ? { checkins: w.n, sleepHours: round1(w.sleep), energy: round1(w.energy), hunger: round1(w.hunger), stress: round1(w.stress), alcoholDrinks: w.drinks, drinkDays: w.drinkDays }
+      : { checkins: 0, sleepHours: null, energy: null, hunger: null, stress: null, alcoholDrinks: null, drinkDays: 0 },
     activity: { workoutDays: activity.rows[0].workouts, avgSteps: activity.rows[0].steps == null ? null : Math.round(activity.rows[0].steps) },
     review,
     next: { weekStart: addDays(weekStart, 7), actions: nextActions },

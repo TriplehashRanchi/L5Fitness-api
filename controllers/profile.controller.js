@@ -65,6 +65,16 @@ function readEating(b, existing) {
   return { fasting: b.fasting == null ? null : readEnum(b.fasting, FASTING, 'fasting pattern'), shiftWork: readYesNo(b.shiftWork, 'shiftWork') };
 }
 
+/** Where they live and whether they go to a gym. A request without these (an older app) keeps what is saved. */
+function readPlace(b, existing) {
+  const keep = (key) => (key in b ? undefined : existing?.[key] ?? null);
+  return {
+    city: keep('city') !== undefined ? keep('city') : readText(b.city, 80, 'city'),
+    state: keep('state') !== undefined ? keep('state') : readText(b.state, 80, 'state'),
+    goesToGym: keep('goesToGym') !== undefined ? keep('goesToGym') : readYesNo(b.goesToGym, 'goesToGym'),
+  };
+}
+
 const SCREENING_KEYS = ['takesMedication', 'pregnancyStatus', 'hasInjury', 'injuryNotes', 'hasRestriction', 'restrictionNotes'];
 const PREGNANCY = ['no', 'pregnant', 'breastfeeding'];
 
@@ -142,7 +152,7 @@ async function saveProfile(req, res) {
 
   const sex = readEnum(b.sex, SEXES, 'sex');
   const existing = await profiles.get(req.user.id);
-  const screening = { ...readScreening(b, sex, existing), ...readEating(b, existing) };
+  const screening = { ...readScreening(b, sex, existing), ...readEating(b, existing), ...readPlace(b, existing) };
   const profile = await profiles.save(
     req.user.id,
     {

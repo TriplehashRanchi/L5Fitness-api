@@ -22,20 +22,35 @@ async function save(memberId, t, actor) {
   return get(memberId);
 }
 
+/** The targets L5 Coach set with the member's month plan (null when it has not). */
+async function fromCoach(memberId) {
+  const { rows } = await db.query('select targets from ai_plan_cycles where member_id = $1 and starts_on is not null', [memberId]);
+  return rows[0]?.targets ?? null;
+}
+
 /**
- * What the member must do today. The dietitian's number wins; the member's own Settings value is
- * only a fallback shown until the dietitian sets one (`prescribed` says which it is).
+ * What the member must do today. The dietitian's number wins; then the one L5 Coach set for them with their
+ * month plan (worked out from their body, goal and health); the member's own Settings value is only the last
+ * fallback. `prescribed` = set by the dietitian, `byCoach` = set by L5 Coach; either way it is not changed in
+ * Settings. `{ ai: false }` leaves L5 Coach's out (the planner itself, so its own numbers do not feed back).
  */
-async function effective(memberId) {
-  const [t, s] = await Promise.all([get(memberId), profiles.getSettings(memberId)]);
+async function effective(memberId, { ai = true } = {}) {
+  const [t, s, c] = await Promise.all([get(memberId), profiles.getSettings(memberId), ai ? fromCoach(memberId) : null]);
+  const pick = (mine, coach, own) => (mine != null ? mine : coach != null ? coach : own);
   return {
-    waterMl: t.waterMl ?? s.waterGoalMl,
-    steps: t.steps ?? s.stepGoal,
-    weeklyWorkouts: t.weeklyWorkouts ?? s.weeklyGoal,
-    calories: t.calories,
-    proteinG: t.proteinG,
+    waterMl: pick(t.waterMl, c?.waterMl, s.waterGoalMl),
+    steps: pick(t.steps, c?.steps, s.stepGoal),
+    weeklyWorkouts: pick(t.weeklyWorkouts, c?.weeklyWorkouts, s.weeklyGoal),
+    calories: t.calories ?? c?.calories ?? null,
+    proteinG: t.proteinG ?? c?.proteinG ?? null,
+    sleepHours: c?.sleepHours ?? null,
     prescribed: { waterMl: t.waterMl != null, steps: t.steps != null, weeklyWorkouts: t.weeklyWorkouts != null },
+    byCoach: {
+      waterMl: t.waterMl == null && c?.waterMl != null,
+      steps: t.steps == null && c?.steps != null,
+      weeklyWorkouts: t.weeklyWorkouts == null && c?.weeklyWorkouts != null,
+    },
   };
 }
 
-module.exports = { get, save, effective };
+module.exports = { get, save, effective, fromCoach };

@@ -39,17 +39,34 @@ async function accept(memberId, dietitianId) {
 
 const TRAINING = `p.id, p.title, p.duration_min as "durationMin", p.kcal_estimate as kcal,
   p.instructions, p.plan_day::text as day, 'personal' as slug, 'strength' as category,
-  'all' as level, null::int as "exerciseCount", null::text as focus, d.name as coach,
+  'all' as level, null::int as "exerciseCount", null::text as focus,
+  case when p.created_by = 'l5-coach' then 'L5 Coach' else d.name end as coach, (p.created_by = 'l5-coach') as "byCoach",
   'dumbbell' as icon, false as "isProgram", true as personal`;
 
 async function trainingFor(memberId, day) {
   const { rows } = await db.query(
     `select ${TRAINING} from client_training_plans p
-     join client_assignments a on a.member_id = p.member_id and a.accepted_at is not null
-     join members d on d.user_id = a.dietitian_id and d.role = 'dietitian' and not d.disabled
-     join body_profiles b on b.user_id = p.member_id and b.share_with_dietitian
-     where p.member_id = $1 and p.plan_day = $2`, [memberId, day]);
+     left join client_assignments a on a.member_id = p.member_id and a.accepted_at is not null
+     left join members d on d.user_id = a.dietitian_id and d.role = 'dietitian' and not d.disabled
+     left join body_profiles b on b.user_id = p.member_id and b.share_with_dietitian
+     where p.member_id = $1 and p.plan_day = $2
+       and (p.created_by = 'l5-coach' or (d.user_id is not null and b.user_id is not null))`, [memberId, day]);
   return rows[0] ?? null;
+}
+
+/** The planned workout of each day from `from` to `to`, with whether it was ticked done (a workout log of that title that day). */
+async function trainingForRange(memberId, from, to) {
+  const { rows } = await db.query(
+    `select ${TRAINING}, exists (select 1 from workout_logs w where w.user_id = p.member_id and w.local_day = p.plan_day
+       and w.workout_id is null and w.title = p.title) as done
+     from client_training_plans p
+     left join client_assignments a on a.member_id = p.member_id and a.accepted_at is not null
+     left join members d on d.user_id = a.dietitian_id and d.role = 'dietitian' and not d.disabled
+     left join body_profiles b on b.user_id = p.member_id and b.share_with_dietitian
+     where p.member_id = $1 and p.plan_day between $2 and $3
+       and (p.created_by = 'l5-coach' or (d.user_id is not null and b.user_id is not null))
+     order by p.plan_day`, [memberId, from, to]);
+  return rows;
 }
 
 async function findTraining(id, memberId) {
@@ -74,4 +91,31 @@ async function removeTraining(memberId, day) {
   await db.query('delete from client_training_plans where member_id = $1 and plan_day = $2', [memberId, day]);
 }
 
-module.exports = { status, requests, accept, trainingFor, findTraining, saveTraining, removeTraining };
+/**
+ * The member ticked (or unticked) the day's planned workout as done. Done is a workout log with the plan's
+ * title on its day (the same thing a finished live workout leaves), so the week's count and streaks see it.
+ * Only a plan from the last 7 days up to tomorrow. Returns null when there is no such plan.
+ */
+async function setTrainingDone(id, memberId, done) {
+  return db.transaction(async (client) => {
+    const { rows } = await client.query(
+      `select plan_day::text as day, title, duration_min as "durationMin", kcal_estimate as kcal from client_training_plans
+       where id = $1 and member_id = $2 and plan_day between current_date - 7 and current_date + 1`, [id, memberId]);
+    const plan = rows[0];
+    if (!plan) return null;
+    // One tick at a time per member and day, so a double tap cannot log it twice.
+    await client.query('select pg_advisory_xact_lock(hashtext($1))', [`training-done:${memberId}:${plan.day}`]);
+    if (done) {
+      await client.query(
+        `insert into workout_logs (user_id, workout_id, title, started_at, duration_min, calories, local_day)
+         select $1, null, $2, now() - make_interval(mins => $3), $3, $4, $5
+         where not exists (select 1 from workout_logs where user_id = $1 and local_day = $5 and workout_id is null and title = $2)`,
+        [memberId, plan.title, plan.durationMin, plan.kcal, plan.day]);
+    } else {
+      await client.query('delete from workout_logs where user_id = $1 and local_day = $2 and workout_id is null and title = $3', [memberId, plan.day, plan.title]);
+    }
+    return { day: plan.day, done };
+  });
+}
+
+module.exports = { status, requests, accept, trainingFor, trainingForRange, findTraining, saveTraining, removeTraining, setTrainingDone };

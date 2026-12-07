@@ -62,9 +62,9 @@ async function facts(memberId, today) {
               (select count(distinct local_day)::int from meals where user_id = $1) as "mealDays",
               (select coalesce(sum(steps), 0)::int from step_logs where user_id = $1) as steps`, [memberId]),
     progress.programmeStart(memberId),
-    community.membership(memberId).then(async (m) => {
-      if (!m) return false;
-      const joined = await community.missionsFor(memberId, m.cohort.id);
+    community.activeCohortIds(memberId).then(async (ids) => {
+      if (!ids.length) return false;
+      const joined = await community.missionsFor(memberId, ids);
       for (const ms of joined.filter((x) => x.joined && !x.upcoming)) {
         const mine = (await community.standings(ms)).find((s) => s.memberId === memberId);
         if (mine && mine.value >= ms.goal) return true;

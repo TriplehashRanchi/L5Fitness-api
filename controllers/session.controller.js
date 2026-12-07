@@ -111,15 +111,13 @@ async function done(req, res) {
 
 /** GET /me/live */
 async function myLive(req, res) {
-  const mem = await community.membership(req.user.id);
-  res.json({ sessions: await sessions.liveForMember(req.user.id, mem?.cohort.id ?? null) });
+  res.json({ sessions: await sessions.liveForMember(req.user.id, await community.activeCohortIds(req.user.id)) });
 }
 
 async function liveFor(req) {
   const found = isUuid(req.params.id) ? await sessions.getLive(req.params.id) : null;
   if (!found || found.status !== 'scheduled') throw new HttpError(404, 'NOT_FOUND', 'That session was not found.');
-  const mem = await community.membership(req.user.id);
-  if (found.cohortId && found.cohortId !== mem?.cohort.id) throw new HttpError(404, 'NOT_FOUND', 'That session was not found.');
+  if (found.cohortId && !(await community.activeCohortIds(req.user.id)).includes(found.cohortId)) throw new HttpError(404, 'NOT_FOUND', 'That session was not found.');
   return found;
 }
 

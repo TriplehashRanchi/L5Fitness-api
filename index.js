@@ -11,6 +11,7 @@ const adminSession = require('./services/admin-session');
 const realtime = require('./services/realtime');
 const rules = require('./services/rules');
 const reminders = require('./services/reminders');
+const aiPlanner = require('./services/ai-planner');
 const cleanup = require('./services/cleanup');
 
 const app = express();
@@ -52,6 +53,8 @@ realtime.attach(server);
 rules.start();
 // Calls and live sessions: a reminder about an hour before.
 reminders.start();
+// L5 Coach writes the day's meals and workout for members each morning (their own time).
+aiPlanner.start();
 // Unused photos and old retry keys are cleared every few hours.
 cleanup.start();
 

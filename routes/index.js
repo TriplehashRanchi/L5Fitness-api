@@ -8,12 +8,14 @@ const wellness = require('../controllers/wellness.controller');
 const { health } = require('../controllers/health.controller');
 const profile = require('../controllers/profile.controller');
 const dietController = require('../controllers/diet.controller');
+const planTemplates = require('../controllers/plan-template.controller');
 const adminController = require('../controllers/admin.controller');
 const notify = require('../controllers/notification.controller');
 const coach = require('../controllers/coach.controller');
 const chat = require('../controllers/chat.controller');
 const challengeController = require('../controllers/challenge.controller');
 const ai = require('../controllers/ai.controller');
+const aiPlannerController = require('../controllers/ai-planner.controller');
 const clinical = require('../controllers/clinical.controller');
 const privacy = require('../controllers/privacy.controller');
 const caseController = require('../controllers/case.controller');
@@ -81,6 +83,9 @@ router.put('/me/measurements/:mid', progressController.updateMine);
 router.delete('/me/measurements/:mid', progressController.removeMine);
 router.get('/me/checkins', progressController.myCheckins);
 router.put('/me/checkins/:day', progressController.saveCheckin);
+// What the check-ins say over time, and L5 Coach's read of them (written only when due)
+router.get('/me/wellbeing', progressController.myWellbeing);
+router.post('/me/wellbeing/read', progressController.wellbeingRead);
 router.get('/me/week', progressController.myWeek);
 router.put('/me/week/actions/:aid/tick', progressController.tickAction);
 router.get('/me/summaries', progressController.mySummaries);
@@ -93,10 +98,18 @@ router.put('/me/reminders', progressController.setReminders);
 router.get('/me/membership', membershipController.mine);
 router.post('/me/membership/cancel-request', membershipController.requestCancel);
 
-// Community: a regional group, Fitathon missions with a leaderboard, and milestones (all opt-in)
+// Community: the communities the admin made for this member, their chats and missions (all opt-in)
 router.get('/me/community', communityController.mine);
-router.post('/me/community/join', communityController.join);
+router.put('/me/community/profile', communityController.setProfile);
 router.post('/me/community/leave', communityController.leave);
+router.get('/me/communities/:id', communityController.detail);
+router.post('/me/communities/:id/join', communityController.join);
+router.post('/me/communities/:id/accept', communityController.accept);
+router.post('/me/communities/:id/decline', communityController.decline);
+router.post('/me/communities/:id/leave', communityController.leaveOne);
+router.get('/me/community-groups/:gid/chat', chat.groupChat);
+router.post('/me/community-groups/:gid/chat', chat.sendGroup);
+router.delete('/me/community/chat/:mid', chat.deleteMyGroupMessage);
 router.post('/me/missions/:mid/join', communityController.joinMission);
 router.delete('/me/missions/:mid/join', communityController.leaveMission);
 router.get('/me/milestones', communityController.milestones);
@@ -133,14 +146,19 @@ router.post('/me/pause/restart', clinical.requestRestart);
 
 // Diet plan: read what the dietitian posted and tick what was done
 router.get('/diet', dietController.getMyDiet);
+router.get('/me/month', dietController.getMyMonth);
 router.put('/diet/items/:id/done', dietController.markDone);
 router.delete('/diet/items/:id/done', dietController.markUndone);
+// The day's planned workout, ticked as done (a workout log on that day)
+router.put('/me/training/:id/done', dietController.markTrainingDone);
+router.delete('/me/training/:id/done', dietController.markTrainingUndone);
 
 // Chat with the member's dietitian
+router.get('/me/chats', chat.myChats);
 router.get('/chat', chat.myChat);
 router.post('/chat', chat.sendMine);
 
-// The AI coach: answers anything, knowing the member's plan. On only when ANTHROPIC_API_KEY is set.
+// The AI coach: answers anything (photos too), knowing the member's plan, and logs for them. On only when OPENAI_API_KEY is set.
 router.get('/ai/status', ai.status);
 router.post('/ai/chat', ai.chat);
 
@@ -184,6 +202,23 @@ router.delete('/dietitian/live/:id', sessionController.cancelLive);
 router.get('/dietitian/clients', dietController.listClients);
 router.get('/dietitian/chat/unread', chat.unread);
 router.get('/dietitian/chats', chat.inbox);
+// Communities: the admin runs every one, a dietitian the ones they host
+router.get('/dietitian/community', communityController.staffList);
+router.get('/dietitian/community/groups/:gid/chat', chat.staffGroupChat);
+router.post('/dietitian/community/groups/:gid/chat', chat.staffSendGroup);
+router.get('/dietitian/community/:cohortId', communityController.staffDetail);
+router.get('/dietitian/community/:cohortId/candidates', communityController.candidates);
+router.post('/dietitian/community/:cohortId/invite', communityController.invite);
+router.post('/dietitian/community/:cohortId/people/:memberId/approve', communityController.approve);
+router.put('/dietitian/community/:cohortId/people/:memberId/mute', communityController.mutePerson);
+router.delete('/dietitian/community/:cohortId/people/:memberId', communityController.removePerson);
+router.post('/dietitian/community/:cohortId/missions', communityController.saveCohortMission);
+router.put('/dietitian/community/:cohortId/missions/:mid', communityController.saveCohortMission);
+router.post('/dietitian/community/:cohortId/groups', communityController.createGroup);
+router.put('/dietitian/community/:cohortId/groups/:gid', communityController.updateGroup);
+router.post('/dietitian/community/:cohortId/groups/:gid/move', communityController.moveGroup);
+router.delete('/dietitian/community/:cohortId/groups/:gid', communityController.deleteGroup);
+router.delete('/dietitian/community/messages/:mid', chat.staffDeleteGroupMessage);
 router.get('/dietitian/admin-chat', chat.adminChat);
 router.post('/dietitian/admin-chat', chat.sendToAdmin);
 router.get('/dietitian/clients/:id/chat', chat.clientChat);
@@ -212,6 +247,9 @@ router.post('/dietitian/clients/:id/pause', clinical.pauseClient);
 router.post('/dietitian/clients/:id/resume', clinical.resumeClient);
 router.post('/dietitian/clients/:id/screening/review', clinical.reviewScreening);
 router.post('/dietitian/plans/bulk', dietController.bulkPlan);
+router.get('/dietitian/plan-templates', planTemplates.list);
+router.post('/dietitian/plan-templates', planTemplates.create);
+router.delete('/dietitian/plan-templates/:id', planTemplates.remove);
 router.post('/dietitian/clients/:id/plan', dietController.addItem);
 router.post('/dietitian/clients/:id/plan/copy', dietController.copyDay);
 router.delete('/dietitian/plan-items/:id', dietController.removeItem);
@@ -222,10 +260,11 @@ router.use('/admin/members/:id', auditMember('member'));
 router.get('/admin/access-log', privacy.accessLogList);
 router.post('/admin/rules/run', caseController.runNow);
 router.get('/admin/cohorts', communityController.listCohorts);
+router.get('/admin/cohorts/options', communityController.options);
+router.post('/admin/cohorts/preview', communityController.preview);
 router.post('/admin/cohorts', communityController.createCohort);
 router.put('/admin/cohorts/:id', communityController.updateCohort);
-router.get('/admin/cohorts/:id/people', communityController.cohortPeople);
-router.delete('/admin/cohorts/:id/people/:memberId', communityController.removePerson);
+router.delete('/admin/cohorts/:id', communityController.deleteCohort);
 router.get('/admin/missions', communityController.listMissions);
 router.post('/admin/missions', communityController.createMission);
 router.put('/admin/missions/:id', communityController.updateMission);
@@ -256,6 +295,12 @@ router.patch('/admin/dietitians/:id', adminController.updateDietitian);
 router.delete('/admin/dietitians/:id', adminController.removeDietitian);
 router.delete('/admin/dietitian-invites/:email', adminController.removeInvite);
 router.get('/admin/members', adminController.listMembers);
+// The AI planner: L5 Coach writes members' daily meals and workouts every morning
+router.get('/admin/ai-planner', aiPlannerController.overview);
+router.put('/admin/ai-planner', aiPlannerController.save);
+router.post('/admin/ai-planner/run', aiPlannerController.runNow);
+router.post('/admin/ai-planner/members/:id/plan', aiPlannerController.planOne);
+router.put('/admin/ai-planner/members/:id', aiPlannerController.setMember);
 router.put('/admin/members/:id/assignment', adminController.setAssignment);
 router.post('/admin/assignments/bulk', adminController.bulkAssign);
 router.get('/admin/workouts', adminController.listWorkouts);

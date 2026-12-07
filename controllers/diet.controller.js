@@ -13,6 +13,9 @@ const { withAge } = require('./profile.controller');
 const { fromRequest } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
 const notifyMember = require('../services/notify-member');
+const aiPlanner = require('../services/ai-planner');
+const planner = require('../models/ai-planner.model');
+const targets = require('../models/targets.model');
 const { isUuid, readDay, readInt, dayToMs, DAY_MS } = require('./validate');
 
 const SLOTS = ['breakfast', 'lunch', 'snack', 'dinner', 'supplement'];
@@ -34,14 +37,15 @@ async function getMyDiet(req, res) {
   const day = readPlanDay(req.query.day);
   const weekStart = req.query.weekStart ? readPlanDay(req.query.weekStart, 'weekStart') : day;
   const care = await coaching.status(req.user.id);
+  const access = await aiPlanner.planAccess(req.user.id, care);
   const [items, week, profile] = await Promise.all([
-    care.status === 'accepted' ? diet.itemsForDay(req.user.id, day) : [],
-    care.status === 'accepted' ? diet.weekSummary(req.user.id, weekStart) : [],
+    access.see ? diet.itemsForDay(req.user.id, day) : [],
+    access.see ? diet.weekSummary(req.user.id, weekStart) : [],
     profiles.get(req.user.id),
   ]);
   res.json({
     day,
-    coaching: care,
+    coaching: { ...care, aiPlans: access.ai },
     items,
     summary: { total: items.length, done: items.filter((i) => i.done).length },
     week,
@@ -50,13 +54,68 @@ async function getMyDiet(req, res) {
   });
 }
 
+/**
+ * GET /me/month?today=YYYY-MM-DD: the member's month at a glance: L5 Coach's targets and suggestions, and every
+ * day of the month with its meals and workout (ticked or not). Without an AI month, the next 30 days.
+ */
+async function getMyMonth(req, res) {
+  const today = req.query.today ? readPlanDay(req.query.today, 'today') : aiPlanner.localNow().day;
+  const care = await coaching.status(req.user.id);
+  const access = await aiPlanner.planAccess(req.user.id, care);
+  const [cycle, goal] = await Promise.all([access.ai ? planner.cycle(req.user.id) : null, targets.effective(req.user.id)]);
+  const month = cycle?.startsOn && cycle.endsOn >= today ? cycle : null;
+  const from = month && month.startsOn < today ? month.startsOn : today;
+  const to = month ? month.endsOn : aiPlanner.addDays(today, aiPlanner.CYCLE_DAYS - 1);
+  const [items, workouts] = access.see
+    ? await Promise.all([diet.itemsForRange(req.user.id, from, to), coaching.trainingForRange(req.user.id, from, to)])
+    : [[], []];
+  const days = new Map();
+  for (let d = from; d <= to; d = aiPlanner.addDays(d, 1)) days.set(d, { day: d, meals: [], workout: null, kcal: 0 });
+  for (const i of items) {
+    const day = days.get(i.day);
+    if (!day) continue;
+    day.meals.push({ id: i.id, mealSlot: i.mealSlot, title: i.title, details: i.details, calories: i.calories, done: i.done });
+    day.kcal += i.calories ?? 0;
+  }
+  for (const w of workouts) {
+    const day = days.get(w.day);
+    if (day) day.workout = { id: w.id, title: w.title, durationMin: w.durationMin, kcal: w.kcal, instructions: w.instructions, coach: w.coach, done: w.done };
+  }
+  const { prescribed, byCoach, ...numbers } = goal;
+  res.json({
+    today,
+    coaching: { ...care, aiPlans: access.ai },
+    month: month ? { startsOn: month.startsOn, endsOn: month.endsOn, summary: month.summary, advice: month.advice ?? [] } : null,
+    // Calories and protein as the month was planned (never under the safe floor), else the saved ones.
+    targets: {
+      ...numbers,
+      calories: month?.targets?.calories ?? numbers.calories,
+      proteinG: month?.targets?.proteinG ?? numbers.proteinG,
+      sleepHours: numbers.sleepHours ?? month?.targets?.sleepHours ?? null,
+      prescribed,
+      byCoach,
+    },
+    days: access.see ? [...days.values()] : [],
+  });
+}
+
 async function setItemDone(req, res, done) {
-  if ((await coaching.status(req.user.id)).status !== 'accepted')
+  if (!(await aiPlanner.planAccess(req.user.id, await coaching.status(req.user.id))).see)
     throw new HttpError(403, 'ACCEPTANCE_REQUIRED', 'Your dietitian must accept you before you can use this plan.');
   if (!isUuid(req.params.id) || !(await diet.setDone(req.params.id, req.user.id, done)))
     throw new HttpError(404, 'ITEM_NOT_FOUND', 'That item was not found.');
   res.json({ id: req.params.id, done });
 }
+/** PUT / DELETE /me/training/:id/done: the day's planned workout, ticked as done or not. */
+async function setTrainingDone(req, res, done) {
+  if (!(await aiPlanner.planAccess(req.user.id, await coaching.status(req.user.id))).see)
+    throw new HttpError(403, 'ACCEPTANCE_REQUIRED', 'Your dietitian must accept you before you can use this plan.');
+  const out = isUuid(req.params.id) ? await coaching.setTrainingDone(req.params.id, req.user.id, done) : null;
+  if (!out) throw new HttpError(404, 'ITEM_NOT_FOUND', 'That item was not found.');
+  res.json({ id: req.params.id, day: out.day, done });
+}
+const markTrainingDone = (req, res) => setTrainingDone(req, res, true);
+const markTrainingUndone = (req, res) => setTrainingDone(req, res, false);
 const markDone = (req, res) => setItemDone(req, res, true);
 const markUndone = (req, res) => setItemDone(req, res, false);
 
@@ -308,4 +367,5 @@ async function bulkPlan(req, res) {
   res.json({ results });
 }
 
-module.exports = { bulkPlan, canManage, requireClient, acceptClient, getTraining, saveTraining, removeTraining, getMyDiet, markDone, markUndone, listClients, clientDetail, clientPlan, addItem, removeItem, copyDay };
+module.exports = {
+  getMyMonth, readMeal, readWorkout, bulkPlan, canManage, requireClient, acceptClient, getTraining, saveTraining, removeTraining, getMyDiet, markDone, markUndone, markTrainingDone, markTrainingUndone, listClients, clientDetail, clientPlan, addItem, removeItem, copyDay };

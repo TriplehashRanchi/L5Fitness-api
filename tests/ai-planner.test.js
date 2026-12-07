@@ -1,0 +1,151 @@
+// The AI planner's own rules, without a database or the AI: who gets AI plans, how the model's plan is made
+// safe before it is saved, the member's own date, and when a month is written (only on a change, a new
+// member or the month running out — never on a schedule). Run: node --test tests/ai-planner.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+process.env.DATABASE_URL ??= 'postgres://test:test@localhost:5432/test';
+const { aiPlansFor, sanitize, sanitizeMonth, expand, due, planInputs, fingerprint, whatChanged, offTarget, localNow, monthTargets, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER } = require('../services/ai-planner');
+
+const member = { id: 'm1', hasDietitian: false, aiOff: false, membershipPlanId: null, hasProfile: true };
+const settings = { mode: 'ai', audience: 'everyone', planIds: [] };
+
+test('who gets AI plans follows the admin\'s settings', () => {
+  assert.equal(aiPlansFor(member, settings).on, true);
+  assert.equal(aiPlansFor({ ...member, hasDietitian: true }, settings).on, true, 'AI for everyone includes dietitian clients');
+  assert.equal(aiPlansFor({ ...member, hasDietitian: true }, { ...settings, mode: 'ai_unassigned' }).on, false);
+  assert.equal(aiPlansFor(member, { ...settings, mode: 'ai_unassigned' }).on, true);
+  assert.equal(aiPlansFor(member, { ...settings, mode: 'dietitian' }).on, false);
+  assert.equal(aiPlansFor({ ...member, aiOff: true }, settings).on, false, 'switched off for one member');
+  const gold = { ...settings, audience: 'plans', planIds: ['p-gold'] };
+  assert.equal(aiPlansFor(member, gold).on, false, 'no membership');
+  assert.equal(aiPlansFor({ ...member, membershipPlanId: 'p-basic' }, gold).on, false);
+  assert.equal(aiPlansFor({ ...member, membershipPlanId: 'p-gold' }, gold).on, true);
+  assert.equal(aiPlansFor(null, settings).on, false);
+});
+
+test('a plan from the model is trimmed and kept inside the database limits', () => {
+  const out = sanitize({
+    meals: [
+      { mealSlot: 'breakfast', title: 'Idli and sambar', details: 'x'.repeat(500), calories: 380.6 },
+      { mealSlot: 'brunch', title: 'Not a slot', details: '', calories: 100 },
+      { mealSlot: 'lunch', title: '  Dal rice  ', details: '', calories: 99999 },
+      { mealSlot: 'dinner', title: 'Chapati and paneer', details: 'ok', calories: -5 },
+    ],
+    workout: { title: 'Legs', durationMin: 500, kcal: 9000, instructions: '- squats' },
+    summary: 'Have a good day',
+  });
+  assert.deepEqual(out.meals.map((m) => m.mealSlot), ['breakfast', 'lunch', 'dinner']);
+  assert.equal(out.meals[0].details.length, 300);
+  assert.equal(out.meals[0].calories, 381);
+  assert.equal(out.meals[1].title, 'Dal rice');
+  assert.equal(out.meals[1].calories, 3000);
+  assert.equal(out.meals[1].details, null);
+  assert.equal(out.meals[2].calories, 0);
+  assert.deepEqual([out.workout.durationMin, out.workout.kcal], [120, 1500]);
+  assert.equal(sanitize({ meals: out.meals, workout: null, summary: '' }).workout, null, 'a rest day');
+  assert.throws(() => sanitize({ meals: [], workout: null, summary: '' }), /usable meals/);
+  assert.equal(sanitize({ meals: [out.meals[0]], workout: null, summary: '' }, { minMeals: 1 }).meals.length, 1, 'a re-plan may only add the rest of the day');
+});
+
+test('the morning is the member\'s own', () => {
+  const at = new Date('2026-12-04T23:30:00Z');
+  assert.deepEqual(localNow('Asia/Kolkata', at), { day: '2026-12-05', hour: 5 });
+  assert.deepEqual(localNow('Asia/Dubai', at), { day: '2026-12-05', hour: 3 });
+  assert.deepEqual(localNow('Not/AZone', at), localNow('Asia/Kolkata', at), 'an unknown zone falls back to the gym\'s');
+});
+
+test('the planner is told the health rules and the answer shape is strict', () => {
+  for (const prompt of [PLANNER, MONTH_PLANNER]) {
+    for (const rule of [/Fever, infection/, /Pregnant: no lying flat/, /Allergies are absolute/, /Never under 1200 kcal for women or 1500 for men/, /Diabetes/, /paused plan/]) assert.match(prompt, rule);
+  }
+  assert.match(MONTH_PLANNER, /exactly 7/);
+  assert.equal(SCHEMA.additionalProperties, false);
+  assert.deepEqual(SCHEMA.required, ['meals', 'workout', 'summary']);
+  assert.deepEqual(MONTH_SCHEMA.required, ['days', 'progression', 'advice', 'summary']);
+  assert.match(MONTH_PLANNER, /advice: 4 to 6 short personal suggestions/);
+  assert.equal(MONTH_SCHEMA.properties.days.items.additionalProperties, false);
+});
+
+const meal = (slot, kcal, title = `${slot} dish`) => ({ mealSlot: slot, title, details: 'a katori', calories: kcal });
+const dayOf = (kcal, workout) => ({ meals: [meal('breakfast', kcal / 4), meal('lunch', kcal / 4), meal('snack', kcal / 4), meal('dinner', kcal / 4)], workout });
+const lift = { title: 'Upper body', durationMin: 45, kcal: 300, instructions: '- bench 3x10' };
+
+test('one week from the model is laid over 30 days, with the week\'s progression on each workout', () => {
+  const week = sanitizeMonth({
+    days: [dayOf(2000, lift), dayOf(2000, null), dayOf(2000, lift), dayOf(2000, null), dayOf(2000, lift), dayOf(2000, null), dayOf(2000, null)],
+    progression: ['Week 1: learn form', 'Week 2: add a set', 'Week 3: add 2.5 kg', 'Week 4: deload'],
+    summary: 'Your month is ready',
+  });
+  const month = expand(week, '2026-12-05');
+  assert.equal(month.length, 30);
+  assert.deepEqual([month[0].day, month[29].day], ['2026-12-05', '2027-01-03']);
+  assert.equal(month[7].meals, week.days[0].meals, 'day 8 repeats day 1');
+  assert.match(month[0].workout.instructions, /bench 3x10\n\nWeek 1: learn form$/);
+  assert.match(month[14].workout.instructions, /Week 3/);
+  assert.match(month[28].workout.instructions, /Week 4/, 'days 29-30 keep the last week\'s line');
+  assert.equal(month[1].workout, null, 'a rest day stays a rest day');
+  // A short answer still fills the week; an unusable one is refused.
+  assert.equal(sanitizeMonth({ days: [dayOf(2000, lift), dayOf(2000, null), dayOf(2000, lift), dayOf(2000, null)], progression: [], summary: '' }).days.length, 7);
+  assert.throws(() => sanitizeMonth({ days: [dayOf(2000, null)], progression: [], summary: '' }), /usable days/);
+  // Days off the calorie total are found, so the model is asked once more.
+  const off = offTarget({ days: [dayOf(2000, null), dayOf(1500, null)] }, { kcal: 2000 });
+  assert.deepEqual(off.days.map((d) => d.n), [2]);
+});
+
+test('a month is written only for a new member, a change, or a month running out', () => {
+  const member = { id: 'm1', language: 'en' };
+  const data = (p = {}, extra = {}) => ({ p: { goal: 'lose', sex: 'female', heightCm: 160, weightKg: 70, dietType: 'vegetarian', ...p }, goal: {}, pause: null, healthWithheld: false, lasting: [], ...extra });
+  const snap = (d, prev = null) => { const inputs = planInputs(member, d, prev); return { inputs, fingerprint: fingerprint(inputs), weightKg: d.p.weightKg }; };
+  const now = snap(data());
+  const cycle = { startsOn: '2026-12-01', endsOn: '2026-12-30', fingerprint: now.fingerprint, inputs: now.inputs, weightKg: 70 };
+
+  assert.equal(due(cycle, now, '2026-12-04', true), null, 'nothing changed: no AI call');
+  assert.equal(due(cycle, snap(data({ weightKg: 70.6 })), '2026-12-04', true), null, 'under 1 kg: no AI call');
+  assert.deepEqual(due(null, now, '2026-12-04', false), { reason: 'First plan', from: '2026-12-04', settle: false });
+  assert.equal(due(null, now, '2026-12-04', true).from, '2026-12-05', 'today already planned: start tomorrow');
+  assert.deepEqual(due(cycle, now, '2026-12-29', true), { reason: 'Next month', from: '2026-12-31', settle: false });
+  assert.equal(due(cycle, now, '2027-01-10', false).from, '2027-01-10', 'a month that ran out starts again today');
+
+  const heavier = due(cycle, snap(data({ weightKg: 68.5 })), '2026-12-04', true);
+  assert.deepEqual(heavier, { reason: 'Weight 70 → 68.5 kg', from: '2026-12-05', settle: true });
+  assert.deepEqual(due(cycle, snap(data({ allergies: 'peanuts' })), '2026-12-04', true).reason, 'allergies changed');
+  assert.equal(due(cycle, snap(data({}, { pause: { reason: 'illness' } })), '2026-12-04', true).reason, 'Plan paused (illness)');
+  assert.equal(due(cycle, snap(data({}, { lasting: [{ day: '2026-12-04', note: 'knee pain' }] })), '2026-12-04', true).reason, 'Told L5 Coach about a lasting problem');
+  assert.equal(due(cycle, snap(data({ medicalNotes: 'thyroid' }, { healthWithheld: true })), '2026-12-04', true).reason, 'health answers changed', 'withheld health is left out');
+  assert.equal(whatChanged({ goal: 'lose' }, { goal: 'lose' }), null);
+
+  // A low patch from the check-ins: 3 hard days start it, it holds until they are down to 1.
+  const hard = (n, prev) => snap({ ...data(), hardDays: n }, prev);
+  assert.equal(due(cycle, hard(2), '2026-12-04', true), null, '2 hard days: no change');
+  const low = hard(3);
+  assert.equal(due(cycle, low, '2026-12-04', true).reason, 'Hard days in their check-ins: lighter plan');
+  const lowCycle = { ...cycle, fingerprint: low.fingerprint, inputs: low.inputs };
+  assert.equal(due(lowCycle, snap({ ...data(), hardDays: 2 }, lowCycle.inputs), '2026-12-05', true), null, 'still low at 2');
+  assert.equal(due(lowCycle, snap({ ...data(), hardDays: 1 }, lowCycle.inputs), '2026-12-06', true).reason, 'Feeling better in their check-ins');
+});
+
+test('daily targets follow the body, goal and health, and a dietitian\'s own targets win', () => {
+  const p = { goal: 'lose', activityLevel: 'moderate', weightKg: 80, heightCm: 175 };
+  const goal = { calories: 1800, proteinG: 110, steps: 8000, waterMl: 2000, weeklyWorkouts: 3, prescribed: {} };
+  const base = monthTargets({ p, goal, pause: null }, { age: 30, aim: null });
+  assert.equal(base.steps, 9000);
+  assert.equal(base.waterMl, 2750, '35 ml per kg');
+  assert.equal(base.weeklyWorkouts, 5);
+  assert.equal(base.sleepHours, 8);
+  assert.equal(base.calories, 1800);
+
+  assert.equal(monthTargets({ p, goal, pause: null }, { age: 30, aim: null, recent: 3000 }).steps, 5000, 'no jump of more than 2,000 a day');
+  assert.equal(monthTargets({ p: { ...p, hasInjury: true }, goal, pause: null }, { age: 30, aim: null }).steps, 5000);
+  assert.equal(monthTargets({ p: { ...p, weightKg: 110 }, goal, pause: null }, { age: 30, aim: null }).steps, 6000, 'easy on the joints');
+  assert.equal(monthTargets({ p, goal, pause: null }, { age: 72, aim: null }).steps, 5000);
+  const paused = monthTargets({ p, goal, pause: { reason: 'travel' } }, { age: 30, aim: null });
+  assert.equal(paused.steps, 3000);
+  assert.equal(paused.weeklyWorkouts, 1);
+  assert.equal(monthTargets({ p, goal, pause: null }, { age: 30, aim: null, strainedNow: true }).weeklyWorkouts, 3);
+  assert.equal(monthTargets({ p: { ...p, pregnancyStatus: 'breastfeeding' }, goal, pause: null }, { age: 30, aim: null }).waterMl, 3500);
+  assert.equal(monthTargets({ p, goal, pause: null }, { age: 16, aim: null }).sleepHours, 9);
+
+  const set = monthTargets({ p, goal: { ...goal, prescribed: { steps: true, waterMl: true, weeklyWorkouts: true } }, pause: null }, { age: 30, aim: null });
+  assert.deepEqual([set.steps, set.waterMl, set.weeklyWorkouts], [8000, 2000, 3], 'the dietitian\'s numbers stay');
+});

@@ -3,11 +3,12 @@ const db = require('../services/db');
 
 // ── Daily check-in ────────────────────────────────────────────────────────────────────────────
 
-const CHECKIN = `local_day::text as day, sleep_hours::float8 as "sleepHours", sleep_quality as "sleepQuality", energy, hunger, stress`;
+const CHECKIN = `local_day::text as day, sleep_hours::float8 as "sleepHours", sleep_quality as "sleepQuality", energy, hunger, stress,
+  alcohol_drinks as "alcoholDrinks", alcohol_ml as "alcoholMl", alcohol_type as "alcoholType"`;
 
 /** Saves what was answered for the day. A field left out keeps its earlier answer; null clears it. */
 async function saveCheckin(memberId, day, fields) {
-  const keys = { sleepHours: 'sleep_hours', sleepQuality: 'sleep_quality', energy: 'energy', hunger: 'hunger', stress: 'stress' };
+  const keys = { sleepHours: 'sleep_hours', sleepQuality: 'sleep_quality', energy: 'energy', hunger: 'hunger', stress: 'stress', alcoholDrinks: 'alcohol_drinks', alcoholMl: 'alcohol_ml', alcoholType: 'alcohol_type' };
   const given = Object.keys(keys).filter((k) => fields[k] !== undefined);
   const cols = given.map((k) => keys[k]);
   const values = given.map((k) => fields[k]);

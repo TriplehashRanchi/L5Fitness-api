@@ -14,6 +14,7 @@ const weekly = require('../models/weekly.model');
 const foods = require('../models/food.model');
 const nutrition = require('../services/nutrition');
 const { fromRequest } = require('../services/language');
+const aiPlanner = require('../services/ai-planner');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, addDays, dayToMs, DAY_MS } = require('./validate');
 
@@ -33,8 +34,9 @@ async function home(req, res) {
   const userId = req.user.id;
 
   const care = await coaching.status(userId);
+  const access = await aiPlanner.planAccess(userId, care);
   const [plan, stats, daysTrained, rawSettings, categories, programs, todaysClasses, waterToday, mealsToday] = await Promise.all([
-    care.status === 'accepted' ? coaching.trainingFor(userId, today) : null,
+    access.see ? coaching.trainingFor(userId, today) : null,
     logs.statsForDay(userId, today),
     logs.daysTrained(userId, weekStart, weekEnd),
     profiles.getSettings(userId),
@@ -49,14 +51,16 @@ async function home(req, res) {
   const settings = { ...rawSettings, stepGoal: targets.steps, waterGoalMl: targets.waterMl, weeklyGoal: targets.weeklyWorkouts };
   const goal = settings.weeklyGoal;
   const [dietToday, stepsToday] = await Promise.all([
-    care.status === 'accepted' ? diet.itemsForDay(userId, today) : [],
+    access.see ? diet.itemsForDay(userId, today) : [],
     activity.stepsForDay(userId, today),
   ]);
 
+  const planDone = plan ? await activity.planDone(userId, plan.title, today) : false;
+
   res.json({
     today,
-    coaching: care,
-    plan,
+    coaching: { ...care, aiPlans: access.ai },
+    plan: plan ? { ...plan, done: planDone } : null,
     stats,
     week: {
       start: weekStart,

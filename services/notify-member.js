@@ -59,15 +59,15 @@ async function readerLanguage(userId) {
   }
 }
 
-async function tell(userId, { title, body, screen, sender }) {
+async function tell(userId, { title, body, screen, kind = 'general', sender }) {
   try {
     const lang = await readerLanguage(userId);
     const inLanguage = (l) => ({ title: write(l, title, LIMITS.title), body: write(l, body, LIMITS.body) });
     const mine = inLanguage(lang);
     const from = typeof sender.name === 'string' ? sender : { ...sender, name: write(lang, sender.name, LIMITS.title) };
-    const notification = await notifications.create({ sender: from, audience: 'user', ...mine, screen, userIds: [userId] });
+    const notification = await notifications.create({ sender: from, audience: 'user', ...mine, screen, kind, userIds: [userId] });
     const devices = await notifications.tokensFor([userId]);
-    const data = { notificationId: notification.id, screen };
+    const data = { notificationId: notification.id, screen, kind };
     const phones = devices.filter((d) => d.platform !== 'web').map((d) => d.token);
     const browsers = devices.filter((d) => d.platform === 'web').map((d) => d.token);
     const [a, b] = await Promise.all([
@@ -99,7 +99,7 @@ const assigned = (memberId, dietitianName, actor) =>
   void tell(memberId, {
     title: words('Your dietitian is ready'),
     body: words('{name} will now send your diet and exercise plans.', { name: dietitianName || ((lang) => fill(lang, 'Your dietitian')) }),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: actor.role === 'admin' ? fromAdmin(actor) : { id: actor.id, role: actor.role, name: actor.name },
   });
 
@@ -117,8 +117,23 @@ function dietUpdated(memberId, dietitian) {
     title: words('Your diet plan was updated'),
     body: words('Your dietitian added new meals. Open the app to see your plan.'),
     // Home shows the day's meals; the member's Diet tab is now their chat.
-    screen: 'home',
+    screen: 'home', kind: 'meals',
     sender: fromDietitian(dietitian),
+  });
+}
+
+/**
+ * L5 Coach wrote the member's plan: `kind` 'month' (a new month) or 'update' (rewritten after a change), or
+ * 'day' (today only). `summary` is the planner's own line, already in the member's language. Not sent while
+ * the plan is paused, like other plan reminders.
+ */
+const AI_PLAN_TITLES = { month: 'Your plan for the month is ready', update: 'Your plan was updated', day: 'Your plan for today is ready' };
+function aiPlanReady(memberId, summary, kind = 'day') {
+  void planNudge(memberId, 'ai-plan', {
+    title: words(AI_PLAN_TITLES[kind] ?? AI_PLAN_TITLES.day),
+    body: summary || words('Open the app to see today\'s meals and workout.'),
+    screen: 'home', kind: 'plan',
+    sender: { id: 'l5-coach', role: 'admin', name: 'L5 Coach' },
   });
 }
 
@@ -129,7 +144,7 @@ function trainingUpdated(memberId, dietitian, title) {
     body: title
       ? words('"{title}" is ready for you. Open the app to start it.', { title: title.slice(0, 80) })
       : words('A workout is ready for you. Open the app to start it.'),
-    screen: 'home',
+    screen: 'home', kind: 'workout',
     sender: fromDietitian(dietitian),
   });
 }
@@ -139,7 +154,7 @@ function targetsUpdated(memberId, dietitian) {
   void planNudge(memberId, 'targets', {
     title: words('Your daily targets changed'),
     body: words('Your dietitian set new targets for you. Open the app to see them.'),
-    screen: 'home',
+    screen: 'home', kind: 'plan',
     sender: fromDietitian(dietitian),
   });
 }
@@ -154,7 +169,7 @@ function clientsAssigned(dietitianId, count, name, admin) {
       : name
         ? words('{name} was assigned to you. You can set their plan now.', { name })
         : words('A new client was assigned to you. You can set their plan now.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromAdmin(admin),
   });
 }
@@ -179,7 +194,7 @@ function chatFromDietitian(memberId, dietitian, text) {
   void tell(memberId, {
     title: words('{name} sent a message', { name: named(dietitian, 'Your dietitian') }),
     body: preview(text),
-    screen: 'diet',
+    screen: 'diet', kind: 'message',
     sender: fromDietitian(dietitian),
   });
 }
@@ -187,7 +202,7 @@ function chatFromDietitian(memberId, dietitian, text) {
 /** To a dietitian: the admin wrote to them. */
 function chatFromAdmin(dietitianId, admin, text) {
   if (!chatDue(`admin-to:${dietitianId}`)) return;
-  void tell(dietitianId, { title: words('The admin sent a message'), body: preview(text), screen: 'diet', sender: fromAdmin(admin) });
+  void tell(dietitianId, { title: words('The admin sent a message'), body: preview(text), screen: 'diet', kind: 'message', sender: fromAdmin(admin) });
 }
 
 /** To a dietitian: one of their clients wrote in the chat. */
@@ -196,7 +211,7 @@ function chatFromMember(dietitianId, member, text) {
   void tell(dietitianId, {
     title: words('{name} sent a message', { name: named(member, 'A client') }),
     body: preview(text),
-    screen: 'diet',
+    screen: 'diet', kind: 'message',
     sender: fromClient(member),
   });
 }
@@ -208,7 +223,7 @@ function pauseStarted(dietitianId, member, reason) {
   void tell(dietitianId, {
     title: words('{name} paused their plan', { name: named(member, 'A client') }),
     body: words('Because of {reason}. Their reminders are off until you confirm a restart.', { reason: (lang) => fill(lang, REASON_WORDS[reason] ?? 'a break') }),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromClient(member),
   });
 }
@@ -218,7 +233,7 @@ function restartRequested(dietitianId, member) {
   void tell(dietitianId, {
     title: words('{name} is ready to restart', { name: named(member, 'A client') }),
     body: words('Check how they are, then confirm the restart in their profile.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromClient(member),
   });
 }
@@ -228,7 +243,7 @@ function pausedByStaff(memberId, staff) {
   void tell(memberId, {
     title: words('Your plan is paused'),
     body: words('Rest and recover. Your reminders are off. Your dietitian will tell you when to restart.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromDietitian(staff),
   });
 }
@@ -238,7 +253,7 @@ function resumed(memberId, staff) {
   void tell(memberId, {
     title: words('Welcome back'),
     body: words('Your dietitian restarted your plan. Take it easy and build up slowly.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromDietitian(staff),
   });
 }
@@ -249,7 +264,7 @@ function casesOpened(dietitianId, count) {
   void tell(dietitianId, {
     title: count === 1 ? words('A client needs you') : words('{count} clients need you', { count }),
     body: words('Open Cases in the console to see who to get in touch with, and why.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromGym('rules'),
   });
 }
@@ -261,7 +276,7 @@ function checkIn(memberId, trigger) {
     body: words(trigger === 'no_first_action'
       ? 'Start small: log a glass of water or a meal photo. Your dietitian is here to help.'
       : 'No pressure. If the plan feels like too much, tell your dietitian and they will make it easier.'),
-    screen: 'home',
+    screen: 'home', kind: 'checkin',
     sender: fromGym('rules'),
   });
 }
@@ -271,7 +286,7 @@ function cancelRequested(dietitianId, member) {
   void tell(dietitianId, {
     title: words('{name} asked to cancel', { name: named(member, 'A client') }),
     body: words('Talk to them first: find out why, and whether a pause or a lighter plan would help. The admin confirms the cancellation.'),
-    screen: 'home',
+    screen: 'home', kind: 'care',
     sender: fromClient(member),
   });
 }
@@ -281,28 +296,60 @@ const when = (iso) => (lang) => new Date(iso).toLocaleString(`${lang}-IN`, { wee
 
 /** To a dietitian: a client booked one of their call times. */
 function callBooked(dietitianId, member, startsAt) {
-  void tell(dietitianId, { title: words('{name} booked a call', { name: named(member, 'A client') }), body: words('{when} (India time).', { when: when(startsAt) }), screen: 'home', sender: fromClient(member) });
+  void tell(dietitianId, { title: words('{name} booked a call', { name: named(member, 'A client') }), body: words('{when} (India time).', { when: when(startsAt) }), screen: 'home', kind: 'session', sender: fromClient(member) });
 }
 /** To a dietitian: a client gave a booked call back, so the time is open again. */
 function callGivenBack(dietitianId, member, startsAt) {
-  void tell(dietitianId, { title: words('{name} cancelled a call', { name: named(member, 'A client') }), body: words('{when} is open again.', { when: when(startsAt) }), screen: 'home', sender: fromClient(member) });
+  void tell(dietitianId, { title: words('{name} cancelled a call', { name: named(member, 'A client') }), body: words('{when} is open again.', { when: when(startsAt) }), screen: 'home', kind: 'session', sender: fromClient(member) });
 }
 /** To a member: their dietitian cancelled a booked call. */
 function callCancelled(memberId, staff, startsAt) {
-  void tell(memberId, { title: words('Your call was cancelled'), body: words('{when}. Open the app to book another time, or message your dietitian.', { when: when(startsAt) }), screen: 'home', sender: fromDietitian(staff) });
+  void tell(memberId, { title: words('Your call was cancelled'), body: words('{when}. Open the app to book another time, or message your dietitian.', { when: when(startsAt) }), screen: 'home', kind: 'session', sender: fromDietitian(staff) });
 }
 /** To everyone with a place: the live session was cancelled. */
 function liveCancelled(memberId, title, startsAt) {
-  void tell(memberId, { title: words('A live session was cancelled'), body: words('"{title}" on {when} is not happening.', { title: String(title).slice(0, 60), when: when(startsAt) }), screen: 'home', sender: fromGym('sessions') });
+  void tell(memberId, { title: words('A live session was cancelled'), body: words('"{title}" on {when} is not happening.', { title: String(title).slice(0, 60), when: when(startsAt) }), screen: 'home', kind: 'session', sender: fromGym('sessions') });
 }
 /** An hour before: a call (to the member and their dietitian) or a live session (to everyone with a place). `title` is made with `words`. */
 function reminder(userId, title, startsAt) {
-  void tell(userId, { title, body: words('Starts at {when} (India time).', { when: when(startsAt) }), screen: 'home', sender: fromGym('sessions') });
+  void tell(userId, { title, body: words('Starts at {when} (India time).', { when: when(startsAt) }), screen: 'home', kind: 'session', sender: fromGym('sessions') });
+}
+
+
+// ── Communities ───────────────────────────────────────────────────────────────────────────────
+
+/** To a member: staff invited them to a community. Opens the Chat tab, where Community lists it. */
+function communityInvited(memberId, communityName) {
+  void tell(memberId, {
+    title: words('You are invited to a community'),
+    body: words('Join {name} to chat and take on missions together.', { name: communityName.slice(0, 60) }),
+    screen: 'diet', kind: 'general', sender: fromGym('community'),
+  });
+}
+
+/** To a member: their request to join was approved. */
+function communityApproved(memberId, communityName) {
+  void tell(memberId, {
+    title: words('You are in!'),
+    body: words('Your request to join {name} was approved. Say hello to the group.', { name: communityName.slice(0, 60) }),
+    screen: 'diet', kind: 'general', sender: fromGym('community'),
+  });
+}
+
+/** To a host dietitian: a member asked to join their community. At most one alert per community in a while. */
+function communityRequest(hostId, communityName, member) {
+  if (!due(`community-request:${hostId}:${communityName}`)) return;
+  void tell(hostId, {
+    title: words('New request to join {name}', { name: communityName.slice(0, 40) }),
+    body: words('{name} asked to join. Approve or decline in Community groups.', { name: named(member, 'A member') }),
+    screen: 'diet', kind: 'general', sender: fromGym('community'),
+  });
 }
 
 module.exports = {
+  communityInvited, communityApproved, communityRequest,
   words,
   callBooked, callGivenBack, callCancelled, liveCancelled, reminder,
   cancelRequested,
   casesOpened, checkIn,
-  pauseStarted, restartRequested, pausedByStaff, resumed, assigned, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };
+  pauseStarted, restartRequested, pausedByStaff, resumed, assigned, aiPlanReady, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };

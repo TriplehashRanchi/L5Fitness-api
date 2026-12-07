@@ -24,6 +24,7 @@ async function getSettings(req, res) {
   res.json({
     settings: { ...settings, stepGoal: targets.steps, waterGoalMl: targets.waterMl, weeklyGoal: targets.weeklyWorkouts },
     prescribed: targets.prescribed, // true = set by the dietitian, cannot be changed here
+    byCoach: targets.byCoach, // true = set by L5 Coach with the month plan, cannot be changed here either
   });
 }
 
@@ -36,10 +37,12 @@ async function updateSettings(req, res) {
   if (body.waterGoalMl !== undefined) fields.waterGoalMl = readInt(body.waterGoalMl, 'waterGoalMl', 500, 10_000);
   if (!Object.keys(fields).length)
     throw new HttpError(400, 'NOTHING_TO_UPDATE', 'Send at least one setting to change.');
-  const { prescribed } = await targetsModel.effective(req.user.id);
-  const locked = { weeklyGoal: prescribed.weeklyWorkouts, stepGoal: prescribed.steps, waterGoalMl: prescribed.waterMl };
-  for (const key of Object.keys(fields))
-    if (locked[key]) throw new HttpError(403, 'TARGET_SET_BY_DIETITIAN', 'Your dietitian set this target. Ask them to change it.');
+  const { prescribed, byCoach } = await targetsModel.effective(req.user.id);
+  const name = { weeklyGoal: 'weeklyWorkouts', stepGoal: 'steps', waterGoalMl: 'waterMl' };
+  for (const key of Object.keys(fields)) {
+    if (prescribed[name[key]]) throw new HttpError(403, 'TARGET_SET_BY_DIETITIAN', 'Your dietitian set this target. Ask them to change it.');
+    if (byCoach[name[key]]) throw new HttpError(403, 'TARGET_SET_BY_COACH', 'L5 Coach set this target from your profile. It changes when your weight, goal or health changes.');
+  }
   res.json({ settings: await profiles.updateSettings(req.user.id, fields) });
 }
 

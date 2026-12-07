@@ -28,6 +28,7 @@ const adminSession = require('./admin-session');
 const access = require('./chat-access');
 const members = require('../models/member.model');
 const chat = require('../models/chat.model');
+const community = require('../models/community.model');
 
 let io = null;
 
@@ -36,6 +37,20 @@ const userRoom = (userId) => `user:${userId}`;
 const presenceRoom = (userId) => `presence:${userId}`;
 const ADMINS = 'admins';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A community group's chat is named `cgroup:<group id>`; it has its own room and no "seen" or presence. */
+const GROUP_RE = /^cgroup:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/**
+ * May this person be in that group's chat? The admin: every one; a dietitian: those of communities they host;
+ * a member: those of communities they are in.
+ */
+async function mayJoinGroup(user, groupId) {
+  const group = await community.getGroup(groupId);
+  if (!group) return false;
+  if (user.role === 'admin') return true;
+  if (user.role === 'dietitian') return community.isHost(group.cohortId, user.id);
+  return (await community.membershipIn(group.cohortId, user.id))?.status === 'active';
+}
 /** How long a "yes, you may be in this thread" is trusted before it is asked again. */
 const ACCESS_TTL_MS = 60_000;
 
@@ -159,6 +174,12 @@ function attach(server) {
       const reply = typeof done === 'function' ? done : () => {};
       try {
         if (!allow(socket, 'join', 40, 60_000)) return reply({ ok: false });
+        const group = typeof threadId === 'string' ? GROUP_RE.exec(threadId) : null;
+        if (group) {
+          if (!(await mayJoinGroup(user, group[1].toLowerCase()))) return reply({ ok: false });
+          socket.join(threadRoom(threadId));
+          return reply({ ok: true, role: user.role, peer: null });
+        }
         const role = await roleIn(socket, threadId, { fresh: true });
         if (!role) return reply({ ok: false });
         const { peerId } = socket.data.threads.get(threadId);
@@ -171,6 +192,7 @@ function attach(server) {
     });
 
     socket.on('chat:leave', (threadId) => {
+      if (typeof threadId === 'string' && GROUP_RE.test(threadId)) return void socket.leave(threadRoom(threadId));
       if (typeof threadId !== 'string' || !UUID_RE.test(threadId)) return;
       socket.leave(threadRoom(threadId));
       const peerId = socket.data.threads?.get(threadId)?.peerId;
@@ -226,6 +248,40 @@ function message(thread, saved, from, sender) {
   else io.to(from === 'admin' ? userRoom(thread.dietitianId) : ADMINS).emit('chat:new', nudge);
 }
 
+/**
+ * A message was saved in a community group's chat. Everyone with it open is told; the sender's own
+ * devices get it marked as theirs.
+ */
+function groupMessage(groupId, senderId, saved) {
+  if (!io) return;
+  const { mine, ...message } = saved;
+  io.to(threadRoom(groupId)).except(userRoom(senderId)).emit('chat:message', { threadId: groupId, message: { ...message, mine: false } });
+  io.to(userRoom(senderId)).emit('chat:message', { threadId: groupId, message: { ...message, mine: true } });
+}
+
+/** A message was removed from a community group's chat. */
+function groupDeleted(groupId, messageId) {
+  io?.to(threadRoom(groupId)).emit('chat:deleted', { threadId: groupId, messageId });
+}
+
+/** A member left (or was taken out of) a community: their open chats of its groups close and ask again. */
+function leaveGroups(memberId, groupIds) {
+  if (!io) return;
+  for (const id of groupIds ?? []) {
+    const threadId = `cgroup:${id}`;
+    io.in(userRoom(memberId)).socketsLeave(threadRoom(threadId));
+    io.to(userRoom(memberId)).emit('chat:reset', { threadId });
+  }
+}
+
+/** A group was removed: everyone with it open is told and taken out. */
+function closeGroup(groupId) {
+  if (!io) return;
+  const threadId = `cgroup:${groupId}`;
+  io.to(threadRoom(threadId)).emit('chat:reset', { threadId });
+  io.in(threadRoom(threadId)).socketsLeave(threadRoom(threadId));
+}
+
 /** One side has read the thread up to now. */
 function read(threadId, role) {
   io?.to(threadRoom(threadId)).emit('chat:read', { threadId, by: role, at: new Date().toISOString() });
@@ -265,4 +321,4 @@ function toUser(userId, event, payload) {
 /** Stop taking part (used on shutdown). */
 const close = () => new Promise((resolve) => (io ? io.close(() => resolve()) : resolve()));
 
-module.exports = { attach, message, read, resetMember, kick, close, isOnline, presenceOf, toUser };
+module.exports = { attach, message, groupMessage, groupDeleted, leaveGroups, closeGroup, read, resetMember, kick, close, isOnline, presenceOf, toUser };

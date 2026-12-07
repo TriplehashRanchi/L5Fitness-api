@@ -28,12 +28,12 @@ stub('../services/db', db);
 stub('../services/admin-session', { ADMIN_ID: 'local-admin', verify: async (t) => (t === 'admin' ? { id: 'local-admin', name: 'Admin', email: 'admin@example.com', image: null, emailVerified: true, localAdmin: true } : null), reportStatus() {}, unavailableReason: () => 'off' });
 stub('../services/firebase-auth', { getSession: async (token) => (typeof token === 'string' && token.startsWith('u:') ? { user: { id: token.slice(2), name: token.slice(2), email: `${token.slice(2)}@example.com`, image: null, emailVerified: true } } : null) });
 stub('../services/storage', { signDownload: async (k) => `https://files.example/${k}`, remove: async () => {} });
-stub('../services/realtime', { resetMember: async () => {}, kick() {}, isOnline: () => false, toUser() {}, message() {}, read() {} });
+stub('../services/realtime', { resetMember: async () => {}, kick() {}, isOnline: () => false, toUser() {}, message() {}, read() {}, leaveGroups() {}, closeGroup() {}, groupMessage() {}, groupDeleted() {} });
 stub('../services/push', { isExpoToken: () => true, sendToTokens: async (tokens, m) => { if (tokens.length) phonePushes.push(m); return { sent: tokens.length, failed: 0 }; } });
 stub('../services/web-push', { isWebToken: () => true, configured: () => true, sendToTokens: async (tokens, m) => { if (tokens.length) browserPushes.push(m); return { sent: tokens.length, failed: 0 }; } });
 class Never extends Error {}
 stub('../services/ai-coach', {
-  enabled: () => true, waitMinutes: () => null, countQuestion() {}, MODEL: 'test-model', getClient: () => null,
+  enabled: () => true, waitMinutes: () => null, countQuestion() {}, MODEL: 'test-model', getClient: () => null, thinking: () => ({}),
   answer: async (input) => { asked.push(input); return { text: '', refused: true }; },
   errors: { AuthenticationError: Never, PermissionDeniedError: Never, RateLimitError: Never, APIError: Never },
 });
@@ -165,9 +165,9 @@ test('fixed sentences in answers: health review reasons, milestones, missions, m
   assert.ok(badges.every((b) => SCRIPT.te.test(b.how)), 'how each badge is earned');
   assert.equal(badges.find((b) => b.code === 'first_step').title, 'First step', 'titles are the app\'s to translate');
 
-  const cohort = (await call('admin', 'POST', '/admin/cohorts', { body: { name: 'Kochi', region: 'kerala' } })).body.cohort;
+  const cohort = (await call('admin', 'POST', '/admin/cohorts', { body: { name: 'Kochi' } })).body.cohort;
   await call('admin', 'POST', '/admin/missions', { body: { title: 'Walk week', metric: 'steps', goal: 1000, startsOn: today, endsOn: today } });
-  const joined = await call('u:m1', 'POST', '/me/community/join', { body: { cohortId: cohort.id, displayName: 'Anu', agree: true }, lang: 'ml' });
+  const joined = await call('u:m1', 'POST', `/me/communities/${cohort.id}/join`, { body: { displayName: 'Anu', agree: true }, lang: 'ml' });
   assert.deepEqual([joined.body.missions[0].metricLabel, joined.body.missions[0].unit, joined.body.missions[0].title], [SENTENCES.Steps[0], SENTENCES.steps[0], 'Walk week']);
 
   const { rows } = await query(`insert into foods (slug, category, region, diet, names, portions, oil_matters, coconut_matters)
@@ -192,14 +192,14 @@ test('the AI coach and photo suggestions are told the app language, and the safe
   const brief = fs.readFileSync(path.join(__dirname, '../services/ai-coach.js'), 'utf8');
   assert.match(brief, /Reply in their app language/);
   assert.match(brief, /Every health and safety rule below applies in full in whatever language/);
-  assert.match(brief, /India 112; UAE 999/);
+  assert.match(brief, /India 112; UAE 998 for an ambulance/);
   assert.match(brief, /Do not help with crash diets/);
 
   let sent;
-  const client = { messages: { create: async (request) => { sent = request; return { content: [] }; } } };
+  const client = { responses: { create: async (request) => { sent = request; return { output_text: '{"items":[]}' }; } } };
   await vision.suggest({ client, model: 'test-model', imageUrl: 'https://files.example/x.jpg', library: [], language: 'ta' });
-  assert.match(sent.system, /app language is Tamil/);
-  assert.match(sent.system, /Never give calories/);
+  assert.match(sent.instructions, /app language is Tamil/);
+  assert.match(sent.instructions, /Never give calories/);
 });
 
 test('notifications are written in the reader\'s saved language; browsers and people with none get English', async () => {

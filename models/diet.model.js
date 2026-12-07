@@ -3,7 +3,7 @@ const { GYM_TODAY } = require('../services/gym-day');
 
 const SLOT_ORDER = { breakfast: 1, lunch: 2, snack: 3, dinner: 4, supplement: 5 };
 
-const ITEM = `i.id, i.plan_day::text as "day", i.meal_slot as "mealSlot", i.title, i.details, i.calories,
+const ITEM = `i.id, i.plan_day::text as "day", i.meal_slot as "mealSlot", i.title, i.details, i.calories, (i.created_by = 'l5-coach') as "byCoach",
   (c.item_id is not null) as "done", c.completed_at as "completedAt"`;
 
 /** One member's plan for one day, in meal order, with what they have ticked. */
@@ -12,6 +12,16 @@ async function itemsForDay(memberId, day) {
     `select ${ITEM} from diet_items i left join diet_completions c on c.item_id = i.id
      where i.member_id = $1 and i.plan_day = $2 order by i.sort_order, i.created_at`,
     [memberId, day]
+  );
+  return rows;
+}
+
+/** One member's plan for each day from `from` to `to` (at most a few weeks), in meal order. */
+async function itemsForRange(memberId, from, to) {
+  const { rows } = await db.query(
+    `select ${ITEM} from diet_items i left join diet_completions c on c.item_id = i.id
+     where i.member_id = $1 and i.plan_day between $2 and $3 order by i.plan_day, i.sort_order, i.created_at`,
+    [memberId, from, to]
   );
   return rows;
 }
@@ -90,4 +100,4 @@ async function adherence(memberId) {
   return rows[0];
 }
 
-module.exports = { itemsForDay, weekSummary, setDone, countForDay, createItem, copyDay, findItem, removeItem, adherence };
+module.exports = { itemsForDay, itemsForRange, weekSummary, setDone, countForDay, createItem, copyDay, findItem, removeItem, adherence };

@@ -9,6 +9,7 @@ const coaching = require('../models/coaching.model');
 const { requireClient } = require('./diet.controller');
 const { mealViews } = require('./fitness.controller');
 const notifyMember = require('../services/notify-member');
+const aiPlanner = require('../services/ai-planner');
 const { HttpError } = require('../middleware/errors');
 const { readDay, readInt, addDays, dayToMs, DAY_MS } = require('./validate');
 
@@ -74,7 +75,8 @@ async function myDay(req, res) {
   const day = readDay(req.query.day, 'day');
   const userId = req.user.id;
   const care = await coaching.status(userId);
-  const accepted = care.status === 'accepted';
+  const access = await aiPlanner.planAccess(userId, care);
+  const accepted = access.see;
   const [goal, steps, waterSummary, mealRows, items, workouts, training] = await Promise.all([
     targets.effective(userId),
     activity.stepsForDay(userId, day),
@@ -98,7 +100,7 @@ async function myDay(req, res) {
 
   res.json({
     day,
-    coaching: care,
+    coaching: { ...care, aiPlans: access.ai },
     targets: goal,
     percent,
     training: training ? { ...training, done: trainingDone } : null,

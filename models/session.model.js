@@ -112,14 +112,14 @@ async function getLive(id) {
   return rows[0] ?? null;
 }
 
-/** Sessions the member may go to (open to everyone, or for their cohort), from an hour ago on. The link only comes with a place. */
-async function liveForMember(memberId, cohortId) {
+/** Sessions the member may go to (open to everyone, or for one of their communities), from an hour ago on. The link only comes with a place. */
+async function liveForMember(memberId, cohortIds) {
   const { rows } = await db.query(
     `select ${LIVE}, (r.member_id is not null) as going_me, l.join_url as "joinUrl"
      from live_sessions l left join members h on h.user_id = l.host_id left join live_rsvps r on r.session_id = l.id and r.member_id = $1
      where l.status = 'scheduled' and l.starts_at > now() - interval '1 hour' and l.starts_at < now() + interval '60 days'
-       and (l.cohort_id is null or l.cohort_id = $2) order by l.starts_at`,
-    [memberId, cohortId]
+       and (l.cohort_id is null or l.cohort_id = any($2::uuid[])) order by l.starts_at`,
+    [memberId, cohortIds]
   );
   return rows.map(({ going_me: goingMe, joinUrl, ...s }) => ({ ...s, rsvp: goingMe, joinUrl: goingMe ? joinUrl : null, full: s.capacity != null && s.going >= s.capacity && !goingMe }));
 }

@@ -148,24 +148,25 @@ test('the library is served to the phone, and only the admin edits it', async ()
 
 test('suggestions from a photo only use library foods, are checked, and never carry numbers from the model', async () => {
   const seen = [];
-  const client = { messages: { create: async (args) => {
+  const client = { responses: { create: async (args) => {
     seen.push(args);
-    return { content: [{ type: 'tool_use', name: 'report_meal', input: { items: [
+    return { output_text: JSON.stringify({ items: [
       { slug: 'idli', portionId: 'each', count: 2.7, confidence: 'high' },
       { slug: 'unicorn_stew', portionId: 'each', count: 1, confidence: 'high' },
       { slug: 'sambar', portionId: 'bucket', count: 1, confidence: 'medium' },
       { slug: 'idli', portionId: 'each', count: 1, confidence: 'low' },
-    ] } }] };
+    ] }) };
   } } };
   const out = await vision.suggest({ client, model: 'm', imageUrl: 'https://files.example/a.jpg', library });
   assert.deepEqual(out.suggestions.map((s) => [s.slug, s.portionId, s.count]), [['idli', 'each', 2.5], ['sambar', 'katori', 1]]);
   assert.ok(out.totals.kcalMin < out.totals.kcalMax);
-  assert.equal(seen[0].tool_choice.name, 'report_meal');
-  assert.match(seen[0].system, /Never give calories/);
-  assert.equal(seen[0].messages[0].content[0].source.url, 'https://files.example/a.jpg');
+  assert.equal(seen[0].text.format.name, 'report_meal');
+  assert.equal(seen[0].text.format.strict, true);
+  assert.match(seen[0].instructions, /Never give calories/);
+  assert.equal(seen[0].input[0].content[0].image_url, 'https://files.example/a.jpg');
 
   // Without an AI key the endpoint says so plainly.
-  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.OPENAI_API_KEY;
   await assert.rejects(invoke(fc.suggest, req('m1', { body: { uploadId: '00000000-0000-0000-0000-000000000000' } })), { code: 'AI_NOT_CONFIGURED' });
 });
 

@@ -5,30 +5,30 @@
  */
 const nutrition = require('./nutrition');
 const { NAMES } = require('./language');
+const { thinking } = require('./ai-coach');
 
-const TOOL = {
-  name: 'report_meal',
-  description: 'Report the foods you can see on the plate, using only foods from the library.',
-  input_schema: {
-    type: 'object',
-    properties: {
+/** The answer's shape: OpenAI holds the model to it exactly (strict structured output). */
+const SCHEMA = {
+  type: 'object',
+  properties: {
+    items: {
+      type: 'array',
+      description: 'The foods you can see on the plate, using only foods from the library. Empty if none.',
       items: {
-        type: 'array',
-        maxItems: 8,
-        items: {
-          type: 'object',
-          properties: {
-            slug: { type: 'string', description: 'The food\'s slug from the library.' },
-            portionId: { type: 'string', description: 'One of that food\'s portion ids.' },
-            count: { type: 'number', description: 'How many of that portion, in halves (0.5 to 10).' },
-            confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
-          },
-          required: ['slug', 'portionId', 'count', 'confidence'],
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'The food\'s slug from the library.' },
+          portionId: { type: 'string', description: 'One of that food\'s portion ids.' },
+          count: { type: 'number', description: 'How many of that portion, in halves (0.5 to 10).' },
+          confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
         },
+        required: ['slug', 'portionId', 'count', 'confidence'],
+        additionalProperties: false,
       },
     },
-    required: ['items'],
   },
+  required: ['items'],
+  additionalProperties: false,
 };
 
 const SYSTEM = `You help a member of a gym's app in South India log a meal from a photo. Look at the plate and list the foods you can see, using ONLY foods from the library you are given (match by slug). Estimate how many household portions of each (a katori is a small bowl of about 150 ml; "each" means one piece or one item).
@@ -37,25 +37,32 @@ Rules: if you are not sure what something is, leave it out rather than guess. Ne
 const libraryLines = (library) => library.map((f) => `${f.slug} | ${f.names.en} | portions: ${f.portions.map((p) => `${p.id} (${p.unit})`).join(', ')}`).join('\n');
 
 /**
- * `client` is an Anthropic client. Returns { suggestions: [{ foodId, slug, name, portionId, count, confidence }], totals }.
+ * `client` is an OpenAI client. Returns { suggestions: [{ foodId, slug, name, portionId, count, confidence }], totals }.
  * Anything the model names that is not in the library is dropped. `language` is the member's app language.
  */
 async function suggest({ client, model, imageUrl, library, language = 'en' }) {
-  const response = await client.messages.create({
+  const response = await client.responses.create({
     model,
-    max_tokens: 1024,
-    system: `${SYSTEM}\nThe member's app language is ${NAMES[language] ?? NAMES.en}. Any words meant for the member must be in that language. Slugs and portion ids stay exactly as written in the library.`,
-    tools: [TOOL],
-    tool_choice: { type: 'tool', name: TOOL.name },
-    messages: [{
+    store: false,
+    ...thinking(model, 'low'),
+    max_output_tokens: 4000,
+    instructions: `${SYSTEM}\nThe member's app language is ${NAMES[language] ?? NAMES.en}. Any words meant for the member must be in that language. Slugs and portion ids stay exactly as written in the library.`,
+    text: { format: { type: 'json_schema', name: 'report_meal', schema: SCHEMA, strict: true } },
+    input: [{
       role: 'user',
       content: [
-        { type: 'image', source: { type: 'url', url: imageUrl } },
-        { type: 'text', text: `Library:\n${libraryLines(library)}\n\nWhat is on this plate?` },
+        { type: 'input_image', image_url: imageUrl, detail: 'high' },
+        { type: 'input_text', text: `Library:\n${libraryLines(library)}\n\nWhat is on this plate?` },
       ],
     }],
   });
-  const call = response.content.find((b) => b.type === 'tool_use' && b.name === TOOL.name);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(response.output_text || 'null');
+  } catch {
+    parsed = null;
+  }
+  const call = { input: parsed };
   const bySlug = new Map(library.map((f) => [f.slug, f]));
   const suggestions = [];
   const seen = new Set();
@@ -72,4 +79,4 @@ async function suggest({ client, model, imageUrl, library, language = 'en' }) {
   return { suggestions, totals: estimate && !estimate.error ? estimate.totals : null };
 }
 
-module.exports = { suggest, TOOL };
+module.exports = { suggest, SCHEMA };

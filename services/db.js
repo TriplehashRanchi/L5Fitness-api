@@ -1,33 +1,37 @@
 /**
- * Postgres (Neon) connection pool.
+ * Postgres connection pool.
  *
  * Driver: node-postgres (`pg`). This API is a long-running Node server, so one pool is created
- * at start-up and reused by every request. It connects through Neon's pooled endpoint.
+ * at start-up and reused by every request. The database is whatever DATABASE_URL / DATABASE_URL_POOLED
+ * point at: the gym's own Postgres on the VPS (Coolify), or Neon.
  */
 const { Pool } = require('pg');
 
 const env = require('../config/env');
 
 /**
- * Neon hands out URLs with `sslmode=require`. `pg` already treats that as full certificate
- * verification today but warns that this will weaken in pg v9, so ask for it by name.
+ * TLS follows the URL. `sslmode=disable` (the Postgres container next to the API on the same server, reached
+ * over the private Docker network) connects without TLS. Anything else (Neon hands out `sslmode=require`) is
+ * asked for by name as full certificate verification: `pg` treats `require` that way today but warns that
+ * it will weaken in pg v9.
  */
-function withVerifiedTls(connectionString) {
+function withTls(connectionString) {
   const url = new URL(connectionString);
+  if (url.searchParams.get('sslmode') === 'disable') return url.toString();
   url.searchParams.set('sslmode', 'verify-full');
   return url.toString();
 }
 
 function createPool(connectionString, options = {}) {
   const pool = new Pool({
-    connectionString: withVerifiedTls(connectionString),
+    connectionString: withTls(connectionString),
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
     ...options,
   });
-  // An idle client can be dropped when Neon scales the compute to zero. Without this listener
-  // that would crash the process; the pool just opens a new connection on the next query.
+  // An idle client can be dropped (a restart of the database, or Neon scaling to zero). Without this
+  // listener that would crash the process; the pool just opens a new connection on the next query.
   pool.on('error', (err) => console.error('[db] idle client error:', err.message));
   return pool;
 }
