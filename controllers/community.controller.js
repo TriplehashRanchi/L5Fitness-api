@@ -14,11 +14,14 @@
  *
  * A member who is on a health pause is never ranked, so being ill is not a place on a list.
  */
+const crypto = require('node:crypto');
+
 const community = require('../models/community.model');
 const consents = require('../models/consent.model');
 const members = require('../models/member.model');
 const badges = require('../services/badges');
 const realtime = require('../services/realtime');
+const storage = require('../services/storage');
 const notifyMember = require('../services/notify-member');
 const db = require('../services/db');
 const { fromRequest, fill } = require('../services/language');
@@ -76,10 +79,23 @@ async function shownMissions(req, list) {
   return out;
 }
 
-/** What a member may see of a community. */
+// ── The community's picture ───────────────────────────────────────────────────────────────────
+// The admin uploads it straight to storage (never through this API), like a story's video; only its key is
+// kept. Everyone gets a short-lived signed link, and the key too, so the app can cache the picture by it.
+
+const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const MAX_IMAGE = 5 * 1024 * 1024;
+const IMAGE_KEY_RE = /^communities\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
+
+/** A community with a signed link to its picture (null without one). */
+async function withImage(c) {
+  return { ...c, image: c.imageKey ? await storage.signDownload(c.imageKey) : null };
+}
+
+/** What a member may see of a community (give it one that went through withImage). */
 const publicView = (c) => ({
   id: c.id, name: c.name, description: c.description, rules: c.rules, members: c.members,
-  joinMode: c.joinMode, groupCount: c.groupCount, full: community.full(c),
+  joinMode: c.joinMode, groupCount: c.groupCount, full: community.full(c), image: c.image ?? null, imageKey: c.imageKey ?? null,
 });
 
 // ── The member's side ─────────────────────────────────────────────────────────────────────────
@@ -91,25 +107,30 @@ const publicView = (c) => ({
  */
 async function mine(req, res) {
   const [rows, profile, state, who, all, facts] = await Promise.all([
-    community.membershipsOf(req.user.id),
+    community.membershipsOf(req.user.id).then((list) => Promise.all(list.map(withImage))),
     community.profileOf(req.user.id),
     consents.current(req.user.id),
     members.get(req.user.id),
-    community.listCohorts({ onlyActive: true }),
+    community.listCohorts({ onlyActive: true }).then((list) => Promise.all(list.map(withImage))),
     community.memberFacts([req.user.id]),
   ]);
   const me = facts[0] ?? {};
   const inIds = new Set(rows.map((r) => r.id));
   const active = rows.filter((r) => r.status === 'active');
-  const lasts = await community.lastMessages(active.map((r) => r.id), req.user.id);
+  const [lasts, inside] = await Promise.all([
+    community.lastMessages(active.map((r) => r.id), req.user.id),
+    // Each community's groups, as WhatsApp lists them under the community.
+    Promise.all(active.map((r) => community.groupsOf(r.id, req.user.id, { member: true }))),
+  ]);
   const now = Date.now();
   const missions = active.length ? await shownMissions(req, await community.missionsFor(req.user.id, [], { everyone: true })) : [];
   res.json({
     profile,
     suggestedName: (who?.name ?? '').trim().split(/\s+/)[0]?.slice(0, 24) ?? '',
     consentGranted: state.community?.granted === true,
-    communities: active.map((r) => ({
+    communities: active.map((r, i) => ({
       ...publicView(r), unread: r.unread, last: lasts.get(r.id) ?? null,
+      chat: split(inside[i]).chat && groupView(split(inside[i]).chat), groups: split(inside[i]).groups.map(groupView),
       mutedUntil: r.mutedUntil && new Date(r.mutedUntil).getTime() > now ? r.mutedUntil : null,
     })),
     invitations: rows.filter((r) => r.status === 'invited').map((r) => ({ ...publicView(r), invitedBy: r.invitedBy })),
@@ -207,12 +228,15 @@ const mine_ = mine;
 /** What a member sees of a group in the list: no staff details. */
 const groupView = (g) => ({ id: g.id, name: g.name, description: g.description, chatMode: g.chatMode, unread: g.unread, last: g.last });
 
+/** A community's own chat, and apart from it the groups someone added. */
+const split = (list) => ({ chat: list.find((g) => g.main) ?? null, groups: list.filter((g) => !g.main) });
+
 /**
  * GET /me/communities/:id → one community the member is in (or was invited to): about it, its groups (each
  * with the last message and what is unread) and its missions. Someone not in it yet sees the group names only.
  */
 async function detail(req, res) {
-  const c = await cohortForMember(req);
+  const c = await withImage(await cohortForMember(req));
   const mineRow = await community.membershipIn(c.id, req.user.id);
   if (!mineRow) throw notFound();
   const active = mineRow.status === 'active';
@@ -224,7 +248,8 @@ async function detail(req, res) {
     community: { ...publicView(c), hosts: c.hosts.map((h) => ({ name: h.name, image: h.image })) },
     status: mineRow.status,
     mutedUntil: mineRow.mutedUntil && new Date(mineRow.mutedUntil).getTime() > Date.now() ? mineRow.mutedUntil : null,
-    groups: active ? groups.map(groupView) : groups.map((g) => ({ id: g.id, name: g.name, description: g.description, chatMode: g.chatMode, unread: 0, last: null })),
+    chat: active && split(groups).chat ? groupView(split(groups).chat) : null,
+    groups: active ? split(groups).groups.map(groupView) : split(groups).groups.map((g) => ({ id: g.id, name: g.name, description: g.description, chatMode: g.chatMode, unread: 0, last: null })),
     missions,
   });
 }
@@ -295,7 +320,7 @@ async function staffCohort(req, id = req.params.cohortId) {
  * and each community's groups (with their last message). The list is called `groups` for older apps.
  */
 async function staffList(req, res) {
-  const list = await community.listCohorts({ onlyActive: true, hostId: req.staff.role === 'admin' ? null : req.user.id });
+  const list = await Promise.all((await community.listCohorts({ onlyActive: true, hostId: req.staff.role === 'admin' ? null : req.user.id })).map(withImage));
   const [lasts, inside] = await Promise.all([
     community.lastMessages(list.map((c) => c.id), req.user.id),
     Promise.all(list.map((c) => community.groupsOf(c.id, req.user.id))),
@@ -310,8 +335,8 @@ async function staffDetail(req, res) {
   // Whether each person still fits the rules (a profile can change after joining).
   const facts = new Map((await community.memberFacts(people.map((p) => p.memberId))).map((f) => [f.id, f]));
   res.json({
-    community: c,
-    groups,
+    community: await withImage(c),
+    ...split(groups),
     people: people.map((p) => ({ ...p, fits: facts.has(p.memberId) ? community.fits(c.audience, facts.get(p.memberId)) : false })),
     missions: missions.map((m) => ({ ...m, metricLabel: community.METRICS[m.metric].label, unit: community.METRICS[m.metric].unit })),
     metrics: community.METRICS,
@@ -429,7 +454,7 @@ function readGroup(b) {
 /** The group, if it belongs to the community in the address. */
 async function groupIn(req, c) {
   const g = isUuid(req.params.gid) ? await community.getGroup(req.params.gid) : null;
-  if (!g || g.cohortId !== c.id) throw new HttpError(404, 'NOT_FOUND', 'That group was not found.');
+  if (!g || g.main || g.cohortId !== c.id) throw new HttpError(404, 'NOT_FOUND', 'That group was not found.');
   return g;
 }
 
@@ -455,7 +480,7 @@ async function moveGroup(req, res) {
   const step = req.body?.step;
   if (step !== -1 && step !== 1) throw new HttpError(400, 'INVALID_VALUE', 'Move a group up (-1) or down (1).');
   await community.moveGroup(g.id, step);
-  res.json({ groups: await community.groupsOf(c.id, req.user.id) });
+  res.json({ groups: split(await community.groupsOf(c.id, req.user.id)).groups });
 }
 
 /** DELETE /dietitian/community/:cohortId/groups/:gid: the group and its chat are gone. */
@@ -502,6 +527,34 @@ function readAudience(a) {
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
 
+/** POST /admin/cohorts/image { contentType, size }: where to upload a community's picture. */
+async function startImageUpload(req, res) {
+  const contentType = typeof req.body?.contentType === 'string' ? req.body.contentType.toLowerCase() : '';
+  const extension = IMAGE_TYPES[contentType];
+  if (!extension) throw new HttpError(400, 'UNSUPPORTED_TYPE', 'Only JPG, PNG or WebP pictures can be uploaded.');
+  const size = req.body?.size;
+  if (!Number.isInteger(size) || size <= 0) throw new HttpError(400, 'INVALID_SIZE', 'File size is missing.');
+  if (size > MAX_IMAGE) throw new HttpError(413, 'FILE_TOO_LARGE', 'The picture is larger than 5 MB.');
+  const key = `communities/${crypto.randomUUID()}.${extension}`;
+  res.status(201).json({ key, uploadUrl: await storage.signUpload(key, { contentType, size }), headers: { 'Content-Type': contentType } });
+}
+
+/** The picture's key: undefined keeps the one it has, null takes it away, a key must have arrived in storage. */
+async function readImage(key) {
+  if (key === undefined) return undefined;
+  if (key === null || key === '') return null;
+  if (typeof key !== 'string' || !IMAGE_KEY_RE.test(key)) throw new HttpError(400, 'INVALID_VALUE', 'Choose the picture again.');
+  const stored = await storage.stat(key);
+  if (!stored) throw new HttpError(409, 'NOT_UPLOADED', 'The picture has not been uploaded yet.');
+  if (stored.size > MAX_IMAGE) throw new HttpError(413, 'FILE_TOO_LARGE', 'The picture is larger than 5 MB.');
+  return key;
+}
+
+/** Removes a picture no community uses any more (best effort: a stray file is harmless). */
+async function dropImage(key) {
+  if (key && !(await community.usesImage(key))) await storage.remove(key).catch((e) => console.error('[community] picture not removed:', e.message));
+}
+
 async function readCohort(b) {
   const name = typeof b?.name === 'string' ? b.name.trim() : '';
   if (name.length < 1 || name.length > 60) throw new HttpError(400, 'INVALID_NAME', 'Give the community a name of up to 60 characters.');
@@ -515,6 +568,7 @@ async function readCohort(b) {
     for (const id of hosts) if ((await members.roleOf(id)) !== 'dietitian') throw new HttpError(400, 'INVALID_VALUE', 'Hosts must be dietitians.');
   }
   return {
+    imageKey: await readImage(b.imageKey),
     // Who may write is set per group now; the community's own column is kept at its default.
     name, joinMode, chatMode: 'everyone', capacity, hosts,
     description: text(b.description, 300, 'description'),
@@ -526,7 +580,7 @@ async function readCohort(b) {
 
 /** GET /admin/cohorts → every community */
 async function listCohorts(req, res) {
-  res.json({ cohorts: await community.listCohorts() });
+  res.json({ cohorts: await Promise.all((await community.listCohorts()).map(withImage)) });
 }
 
 /** GET /admin/cohorts/options → what the audience rules can pick from: places members gave, dietitians, plans */
@@ -558,17 +612,21 @@ async function preview(req, res) {
 }
 
 async function createCohort(req, res) {
-  res.status(201).json({ cohort: await community.saveCohort(null, await readCohort(req.body), req.user.id) });
+  res.status(201).json({ cohort: await withImage(await community.saveCohort(null, await readCohort(req.body), req.user.id)) });
 }
 async function updateCohort(req, res) {
-  if (!isUuid(req.params.id) || !(await community.getCohort(req.params.id))) throw notFound();
-  res.json({ cohort: await community.saveCohort(req.params.id, await readCohort(req.body), req.user.id) });
+  const old = isUuid(req.params.id) ? await community.getCohort(req.params.id) : null;
+  if (!old) throw notFound();
+  const saved = await community.saveCohort(old.id, await readCohort(req.body), req.user.id);
+  if (old.imageKey !== saved.imageKey) await dropImage(old.imageKey);
+  res.json({ cohort: await withImage(saved) });
 }
 /** DELETE /admin/cohorts/:id: gone, with its chat and missions. (Switching it off keeps everything.) */
 async function deleteCohort(req, res) {
   if (!isUuid(req.params.id)) throw notFound();
-  const [ids, groupIds] = await Promise.all([community.memberIdsWith(req.params.id, 'active'), community.groupIdsOf(req.params.id)]);
+  const [ids, groupIds, old] = await Promise.all([community.memberIdsWith(req.params.id, 'active'), community.groupIdsOf(req.params.id), community.getCohort(req.params.id)]);
   if (!(await community.deleteCohort(req.params.id))) throw notFound();
+  await dropImage(old?.imageKey);
   for (const id of ids) realtime.leaveGroups(id, groupIds);
   res.status(204).end();
 }
@@ -600,6 +658,6 @@ module.exports = {
   mine, setProfile, join, accept, decline, leaveOne, detail, leave, joinMission, leaveMission, milestones,
   staffList, staffDetail, candidates, invite, approve, removePerson, mutePerson, saveCohortMission,
   createGroup, updateGroup, moveGroup, deleteGroup,
-  listCohorts, options, preview, createCohort, updateCohort, deleteCohort,
+  listCohorts, options, preview, createCohort, updateCohort, deleteCohort, startImageUpload,
   listMissions, createMission, updateMission,
 };

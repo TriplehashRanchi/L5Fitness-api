@@ -241,6 +241,18 @@ async function readings(memberId, day, healthWithheld) {
   return out.length ? out.join('; ') : null;
 }
 
+/** Where the workouts happen, by their answer to "Do you go to a gym?". */
+const TRAINS = {
+  home: 'AT HOME. They do not go to a gym. Use only bodyweight and household things (a chair, a wall, stairs, a towel, water bottles or a loaded backpack as weights), plus walking or jogging. No barbell, dumbbells, kettlebell, cable, machine, treadmill or gym bike, not even as an option.',
+  gym: 'AT A GYM. Build the sessions around its equipment: machines, dumbbells, barbell, cables, treadmill or cycle. Not a home bodyweight routine.',
+  unknown: 'not said. Plan for a gym, and after each exercise that needs equipment give a home option.',
+};
+
+const GYM_KIT = /\b(barbells?|dumb-?bells?|kettlebells?|cable|machine|treadmill|elliptical|cross[- ]?trainer|leg press|pull[- ]?downs?|pec deck|bench press|squat rack|exercise bike|stationary bike)\b/i;
+/** A workout for someone who trains at home that still asks for gym equipment (by its usual English names). */
+const needsGym = (workout) => !!workout && GYM_KIT.test(`${workout.title}\n${workout.instructions}`);
+const HOME_FIX = 'Your last answer used gym equipment, but they train AT HOME. Write it again with bodyweight and household things only, and do not name any gym equipment.';
+
 /** The lines about the person that every plan needs (a day or a month). Missing things are left out. */
 function aboutLines(member, day, { p, goal, pause, healthWithheld, lasting, hardDays = 0, strainedNow = false }, { age, reading, trend, told, skipDaily = false }) {
   const lines = [`Write the plan in: ${NAMES[member.language] ?? NAMES.en}`];
@@ -252,8 +264,7 @@ function aboutLines(member, day, { p, goal, pause, healthWithheld, lasting, hard
   lines.push(`ALLERGIES (never include): ${p.allergies?.trim() || 'none given'}`);
   if (LABEL.fasting[p.fasting]) lines.push(`Fasting: ${LABEL.fasting[p.fasting]}. On their fast days plan fasting-friendly food (e.g. sabudana, fruit, makhana, milk, potato, kuttu) and no hard training.`);
   if (p.city || p.state) lines.push(`Lives in ${[p.city, p.state].filter(Boolean).join(', ')}, India: prefer that region's everyday dishes and foods easy to buy there.`);
-  if (p.goesToGym === false) lines.push('Does NOT go to a gym: every workout is done at home with no machines (bodyweight, a chair, water bottles or a backpack as weights, stairs, brisk walking). Never write gym exercises for them.');
-  else if (p.goesToGym === true) lines.push('Goes to a gym: use gym equipment (machines, dumbbells, barbells, cardio).');
+  lines.push(`WHERE THEY TRAIN: ${p.goesToGym === false ? TRAINS.home : p.goesToGym === true ? TRAINS.gym : TRAINS.unknown}`);
   if (p.shiftWork) lines.push('Works shifts / nights: keep meals simple to carry and time them by when they are awake, not by the clock.');
 
   if (!healthWithheld) {
@@ -310,7 +321,7 @@ async function context(member, day, { reason = null, keep = [] } = {}) {
   if (recent.meals.length || recent.workouts.length) {
     lines.push(`Recent plans (make today different):\n${[...recent.meals.map((m) => `${m.day} ${m.slot}: ${m.title}`), ...recent.workouts.map((w) => `${w.day} workout: ${w.title}`)].join('\n')}`);
   }
-  return { text: lines.join('\n'), aim };
+  return { text: lines.join('\n'), aim, home: data.p.goesToGym === false };
 }
 
 // ── Writing the plan ─────────────────────────────────────────────────────────────────────────
@@ -323,10 +334,10 @@ const RULES = `Food:
 - title: the dish, short (max 80 characters). details: household portions (katori, number of rotis or idlis, grams of paneer or chicken, a glass of milk) plus one short useful tip; max 280 characters. calories: a whole number for that meal.
 
 Workout:
-- They are members of a gym: plan for the gym floor (dumbbells, barbell, cable and machines, treadmill or cycle) at a level that challenges them (age, activity level and goal), unless their health says otherwise.
+- WHERE THEY TRAIN (given about the member) is strict: every exercise must be doable there. At a level that suits and challenges them (age, activity level and goal), unless their health says otherwise.
 - Fit it to their goal, level and weekly target: spread training days through the week with rest or active recovery between. Train different muscle groups from the day before.
 - Low energy, poor sleep or high stress in the check-ins: lighter sessions. Fat loss: strength plus some cardio. Gain: progressive strength training.
-- title: max 60 characters. durationMin: 15 to 75. kcal: an honest estimate. instructions: warm-up, then each exercise with sets x reps (or time) and rest, then cool-down; 2-3 form cues; a no-equipment swap for anything that needs a machine. Plain lines with "- " bullets, max 1800 characters.
+- title: max 60 characters. durationMin: 15 to 75. kcal: an honest estimate. instructions, max 1800 characters, in exactly this layout: a heading on its own line ("Warm-up", "Exercises", "Cool-down", "Tips", in their language) followed by its lines, each starting "- ". Every exercise line is "Name: sets x reps (or time), rest", e.g. "- Squats: 3 x 12, rest 60 s". 4 to 7 exercises on a training day; 2-3 short form cues under Tips.
 - A rest day is fine: then give a gentle 15-25 minute walk or mobility routine, or null when they must not exercise.
 
 Health comes first (they act on this):
@@ -458,16 +469,20 @@ async function draft(text, fix = null) {
  */
 async function planMember(member, day, { reason = null, replace = false, notify = true, dryRun = false } = {}) {
   const keep = replace ? (await diet.itemsForDay(member.id, day)).filter((i) => i.done) : [];
-  const { text, aim } = await context(member, day, { reason, keep });
+  const { text, aim, home } = await context(member, day, { reason, keep });
   const minMeals = keep.length ? 1 : 3;
   const eaten = keep.reduce((n, i) => n + (i.calories ?? 0), 0);
   const total = (p) => eaten + p.meals.reduce((n, m) => n + m.calories, 0);
   let plan = sanitize(await draft(text), { minMeals });
-  // Off the day's total by more than 12%: one more try, told by how much.
-  if (aim && Math.abs(total(plan) - aim.kcal) > aim.kcal * 0.12) {
-    const fix = `Your last plan added up to ${total(plan)} kcal, but today's total must be about ${aim.kcal} kcal. Write it again with portions that add up to ${aim.kcal} kcal (within 5%).`;
-    const second = sanitize(await draft(text, fix), { minMeals });
-    if (Math.abs(total(second) - aim.kcal) <= Math.abs(total(plan) - aim.kcal)) plan = second;
+  // Off the day's total by more than 12%, or gym exercises for someone at home: one more try, told what was wrong.
+  const miss = (p) => (aim ? Math.abs(total(p) - aim.kcal) : 0);
+  const wrongPlace = (p) => home && needsGym(p.workout);
+  const fixes = [];
+  if (aim && miss(plan) > aim.kcal * 0.12) fixes.push(`Your last plan added up to ${total(plan)} kcal, but today's total must be about ${aim.kcal} kcal. Write it again with portions that add up to ${aim.kcal} kcal (within 5%).`);
+  if (wrongPlace(plan)) fixes.push(HOME_FIX);
+  if (fixes.length) {
+    const second = sanitize(await draft(text, fixes.join('\n')), { minMeals });
+    if (wrongPlace(plan) !== wrongPlace(second) ? wrongPlace(plan) : miss(second) <= miss(plan)) plan = second;
   }
   if (dryRun) return { status: 'done', plan, context: text, aim, total: total(plan) };
   if (!(await planner.writePlan({ memberId: member.id, day, meals: plan.meals, workout: plan.workout, replace }))) {
@@ -710,10 +725,14 @@ async function planMonth(member, { start, reason, data = null, snap = null, noti
   const { text, aim, targets: set } = await monthContext(member, start, { ...data, strainedNow: !!snap.inputs.strained });
   let week = sanitizeMonth(await draftMonth(text));
   const off = offTarget(week, aim);
-  if (off.days.length) {
-    const fix = `In your last answer these days did not add up to ${aim.kcal} kcal: ${off.days.map((o) => `Day ${o.n} = ${o.kcal} kcal`).join(', ')}. Write the week again with portions so EVERY day adds up to ${aim.kcal} kcal (within 5%).`;
-    const second = sanitizeMonth(await draftMonth(text, fix));
-    if (offTarget(second, aim).worst <= off.worst) week = second;
+  const gymDays = (w) => (data.p.goesToGym === false ? w.days.filter((d) => needsGym(d.workout)).length : 0);
+  const wrong = gymDays(week);
+  const fixes = [];
+  if (off.days.length) fixes.push(`In your last answer these days did not add up to ${aim.kcal} kcal: ${off.days.map((o) => `Day ${o.n} = ${o.kcal} kcal`).join(', ')}. Write the week again with portions so EVERY day adds up to ${aim.kcal} kcal (within 5%).`);
+  if (wrong) fixes.push(HOME_FIX);
+  if (fixes.length) {
+    const second = sanitizeMonth(await draftMonth(text, fixes.join('\n')));
+    if (gymDays(second) < wrong || (gymDays(second) === wrong && offTarget(second, aim).worst <= off.worst)) week = second;
   }
   const end = addDays(start, CYCLE_DAYS - 1);
   const { why, ...targets } = set;
@@ -885,5 +904,5 @@ function start() {
 
 module.exports = {
   AUTHOR, MODEL, CYCLE_DAYS, dayTargets, aiPlansFor, isOn, planAccess, localNow, addDays, context, sanitize, sanitizeMonth, expand,
-  planInputs, fingerprint, whatChanged, due, offTarget, planMember, planMonth, replan, rewrite, run, start, monthTargets, addAdvice, habitLines, weightTrend, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER,
+  planInputs, fingerprint, whatChanged, due, offTarget, planMember, planMonth, needsGym, replan, rewrite, run, start, monthTargets, addAdvice, habitLines, weightTrend, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER,
 };

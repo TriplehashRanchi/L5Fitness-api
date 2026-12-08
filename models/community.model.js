@@ -70,12 +70,12 @@ async function fitting(audience) {
 
 // ── Communities ───────────────────────────────────────────────────────────────────────────────
 
-const COHORT = `c.id, c.name, c.region, c.description, c.rules, c.active, c.join_mode as "joinMode", c.audience, c.capacity,
+const COHORT = `c.id, c.name, c.region, c.description, c.rules, c.image_key as "imageKey", c.active, c.join_mode as "joinMode", c.audience, c.capacity,
   c.chat_mode as "chatMode", c.created_at as "createdAt",
   (select count(*)::int from cohort_members x where x.cohort_id = c.id and x.status = 'active') as members,
   (select count(*)::int from cohort_members x where x.cohort_id = c.id and x.status = 'requested') as requests,
   (select count(*)::int from cohort_members x where x.cohort_id = c.id and x.status = 'invited') as invited,
-  (select count(*)::int from community_groups x where x.cohort_id = c.id) as "groupCount",
+  (select count(*)::int from community_groups x where x.cohort_id = c.id and not x.main) as "groupCount",
   coalesce((select json_agg(json_build_object('id', s.staff_id, 'name', sm.name, 'image', sm.image) order by sm.name)
             from cohort_staff s join members sm on sm.user_id = s.staff_id where s.cohort_id = c.id), '[]') as hosts`;
 
@@ -100,19 +100,19 @@ async function saveCohort(id, c, by) {
     let cohortId = id;
     if (id) {
       await client.query(
-        `update cohorts set name = $2, description = $3, rules = $4, active = $5, join_mode = $6, audience = $7, capacity = $8, chat_mode = $9, updated_at = now()
-         where id = $1`, [id, c.name, c.description, c.rules, c.active, c.joinMode, c.audience, c.capacity, c.chatMode]);
+        `update cohorts set name = $2, description = $3, rules = $4, active = $5, join_mode = $6, audience = $7, capacity = $8, chat_mode = $9,
+           image_key = case when $10 then $11 else image_key end, updated_at = now()
+         where id = $1`, [id, c.name, c.description, c.rules, c.active, c.joinMode, c.audience, c.capacity, c.chatMode, c.imageKey !== undefined, c.imageKey ?? null]);
     } else {
       const { rows } = await client.query(
-        `insert into cohorts (name, description, rules, active, join_mode, audience, capacity, chat_mode, created_by)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
-        [c.name, c.description, c.rules, c.active, c.joinMode, c.audience, c.capacity, c.chatMode, by]);
+        `insert into cohorts (name, description, rules, active, join_mode, audience, capacity, chat_mode, created_by, image_key)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+        [c.name, c.description, c.rules, c.active, c.joinMode, c.audience, c.capacity, c.chatMode, by, c.imageKey ?? null]);
       cohortId = rows[0].id;
-      // A new community starts with two groups; the admin and its hosts can add more.
+      // The community's own chat, so opening it works straight away.
       await client.query(
-        `insert into community_groups (cohort_id, name, description, chat_mode, position, created_by) values
-           ($1, 'Announcements', 'News and updates from the L5 team.', 'staff', 0, $2),
-           ($1, 'General', 'Talk with everyone in the community.', 'everyone', 1, $2)`, [cohortId, by]);
+        `insert into community_groups (cohort_id, name, chat_mode, position, main, created_by) values ($1, left($2, 40), 'everyone', -1, true, $3)`,
+        [cohortId, c.name, by]);
     }
     if (c.hosts) {
       await client.query('delete from cohort_staff where cohort_id = $1 and not (staff_id = any($2::text[]))', [cohortId, c.hosts]);
@@ -127,6 +127,12 @@ async function saveCohort(id, c, by) {
 async function deleteCohort(id) {
   const { rowCount } = await db.query('delete from cohorts where id = $1', [id]);
   return rowCount > 0;
+}
+
+/** Is this picture already some community's? */
+async function usesImage(key) {
+  const { rows } = await db.query('select 1 from cohorts where image_key = $1', [key]);
+  return !!rows[0];
 }
 
 /** Is this staff member a host of the community? (The admin is checked by the caller.) */
@@ -247,7 +253,7 @@ async function memberIdsWith(cohortId, status) {
 async function lastMessages(cohortIds, viewerId) {
   if (!cohortIds.length) return new Map();
   const { rows } = await db.query(
-    `select distinct on (g.cohort_id) g.cohort_id as "cohortId", ${GROUP_COLUMNS}, cg.name as "groupName" from ${GROUP_FROM}
+    `select distinct on (g.cohort_id) g.cohort_id as "cohortId", ${GROUP_COLUMNS}, case when cg.main then null else cg.name end as "groupName" from ${GROUP_FROM}
        join community_groups cg on cg.id = g.group_id
      where g.cohort_id = any($1::uuid[]) order by g.cohort_id, g.created_at desc`, [cohortIds]);
   return new Map(rows.map((r) => [r.cohortId, { ...groupShape(r, viewerId), group: r.groupName }]));
@@ -335,7 +341,9 @@ async function standings(mission) {
 
 // ── Groups inside a community ─────────────────────────────────────────────────────────────────
 
-const GROUP = `cg.id, cg.cohort_id as "cohortId", cg.name, cg.description, cg.chat_mode as "chatMode", cg.position, cg.created_at as "createdAt"`;
+/** `main` is the community's own chat: it carries the community's name and is never listed as a group. */
+const GROUP = `cg.id, cg.cohort_id as "cohortId", cg.main,
+  case when cg.main then (select k.name from cohorts k where k.id = cg.cohort_id) else cg.name end as name, cg.description, cg.chat_mode as "chatMode", cg.position, cg.created_at as "createdAt"`;
 
 async function getGroup(id) {
   const { rows } = await db.query(`select ${GROUP} from community_groups cg where cg.id = $1`, [id]);
@@ -388,7 +396,7 @@ async function moveGroup(id, step) {
   return db.transaction(async (client) => {
     const { rows } = await client.query('select id, cohort_id from community_groups where id = $1', [id]);
     if (!rows[0]) return;
-    const { rows: list } = await client.query('select id from community_groups where cohort_id = $1 order by position, created_at', [rows[0].cohort_id]);
+    const { rows: list } = await client.query('select id from community_groups where cohort_id = $1 and not main order by position, created_at', [rows[0].cohort_id]);
     const ids = list.map((r) => r.id);
     const at = ids.indexOf(id);
     const to = at + step;
@@ -480,7 +488,7 @@ async function deleteGroupMessage(id, { senderId } = {}) {
 module.exports = {
   REGIONS, METRICS, JOIN_MODES, CHAT_MODES, GOALS, SEXES, DIETS,
   memberFacts, fits, fitting, full,
-  listCohorts, getCohort, saveCohort, deleteCohort, isHost,
+  listCohorts, getCohort, saveCohort, deleteCohort, isHost, usesImage,
   profileOf, setProfile, membershipsOf, membershipIn, activeCohortIds, setStatus, removeMember, leaveAll, markGroupRead, mute,
   people, memberIdsWith, lastMessages,
   getMission, saveMission, listAllMissions, missionsFor, missionsOfCohort, joinMission, leaveMission, standings,

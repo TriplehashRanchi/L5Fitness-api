@@ -13,6 +13,7 @@ const { HttpError } = require('../middleware/errors');
 const { fromRequest, fill } = require('../services/language');
 const notifyMember = require('../services/notify-member');
 const realtime = require('../services/realtime');
+const storage = require('../services/storage');
 const { ADMIN_ID } = require('../services/admin-session');
 const { isUuid } = require('./validate');
 
@@ -237,9 +238,10 @@ async function memberGroup(req) {
   return { g, c, row };
 }
 
-const groupInfo = (g, c) => ({
-  id: g.id, name: g.name, description: g.description, chatMode: g.chatMode,
+const groupInfo = async (g, c) => ({
+  id: g.id, name: g.name, description: g.description, chatMode: g.chatMode, main: g.main,
   communityId: c.id, communityName: c.name, members: c.members, active: c.active,
+  communityImage: c.imageKey ? await storage.signDownload(c.imageKey) : null, communityImageKey: c.imageKey ?? null,
 });
 
 /** GET /me/community-groups/:gid/chat?after=&before= — reading the newest part marks it read */
@@ -250,7 +252,7 @@ async function groupChat(req, res) {
   if (!w.before) await community.markGroupRead(g.id, req.user.id);
   const profile = await community.profileOf(req.user.id);
   res.json({
-    joined: true, group: groupInfo(g, c), displayName: profile?.displayName ?? null,
+    joined: true, group: await groupInfo(g, c), displayName: profile?.displayName ?? null,
     cannotWrite: cannotWrite(g, { staff: false, row }), mutedUntil: isMuted(row) ? row.mutedUntil : null,
     threadId: threadOf(g.id), ...list, seenAt: null,
   });
@@ -296,7 +298,7 @@ async function staffGroup(req) {
 async function staffGroupChat(req, res) {
   const { g, c } = await staffGroup(req);
   const list = await community.groupMessages(g.id, req.user.id, readWindow(req.query));
-  res.json({ joined: true, group: groupInfo(g, c), cannotWrite: null, threadId: threadOf(g.id), ...list, seenAt: null });
+  res.json({ joined: true, group: await groupInfo(g, c), cannotWrite: null, threadId: threadOf(g.id), ...list, seenAt: null });
 }
 
 /** POST /dietitian/community/groups/:gid/chat { body, clientId } */

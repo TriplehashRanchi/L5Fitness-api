@@ -124,6 +124,7 @@ async function describe(user, day, language = 'en') {
     if (body.length) lines.push(`Body: ${body.join(', ')}`);
     if (profile.goal) lines.push(`Goal: ${LABEL.goal[profile.goal] ?? profile.goal}${profile.targetWeightKg ? `, target ${profile.targetWeightKg} kg` : ''}${profile.startWeightKg ? ` (started at ${profile.startWeightKg} kg)` : ''}`);
     if (profile.activityLevel) lines.push(`Daily life: ${LABEL.activity[profile.activityLevel] ?? profile.activityLevel}`);
+    if (profile.goesToGym != null) lines.push(profile.goesToGym ? 'Trains at a gym: suggest gym exercises.' : 'Trains at home, not at a gym: suggest only exercises that need no gym equipment.');
     if (profile.dietType) lines.push(`Eats: ${LABEL.diet[profile.dietType] ?? profile.dietType}`);
     lines.push(`Allergies: ${profile.allergies?.trim() || 'none given'}`);
     if (!healthWithheld && profile.medicalNotes?.trim()) lines.push(`Medical notes they wrote: ${profile.medicalNotes.trim()}`);

@@ -262,6 +262,7 @@ router.post('/admin/rules/run', caseController.runNow);
 router.get('/admin/cohorts', communityController.listCohorts);
 router.get('/admin/cohorts/options', communityController.options);
 router.post('/admin/cohorts/preview', communityController.preview);
+router.post('/admin/cohorts/image', communityController.startImageUpload);
 router.post('/admin/cohorts', communityController.createCohort);
 router.put('/admin/cohorts/:id', communityController.updateCohort);
 router.delete('/admin/cohorts/:id', communityController.deleteCohort);
