@@ -2,16 +2,18 @@ const { fromRequest, translate } = require('../services/language');
 
 /** An error with an HTTP status, a stable machine code, and a message safe to show to users. */
 class HttpError extends Error {
-  constructor(status, code, message) {
+  /** `details`: extra facts the screen needs to explain the error (sent as error.details). */
+  constructor(status, code, message, details) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
 /** Every error is written out here, with its message in the app's language. The code never changes. */
-const sendError = (req, res, status, code, message) =>
-  res.status(status).json({ error: { code, message: translate(fromRequest(req), message) } });
+const sendError = (req, res, status, code, message, details) =>
+  res.status(status).json({ error: { code, message: translate(fromRequest(req), message), ...(details ? { details } : {}) } });
 
 function notFound(req, res) {
   sendError(req, res, 404, 'NOT_FOUND', 'Not found.');
@@ -21,7 +23,7 @@ function notFound(req, res) {
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
   if (err instanceof HttpError) {
-    return sendError(req, res, err.status, err.code, err.message);
+    return sendError(req, res, err.status, err.code, err.message, err.details);
   }
   if (err.type === 'entity.parse.failed') {
     return sendError(req, res, 400, 'INVALID_JSON', 'Request body is not valid JSON.');

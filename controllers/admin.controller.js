@@ -2,7 +2,6 @@
 const admin = require('../models/admin.model');
 const adminSession = require('../services/admin-session');
 const members = require('../models/member.model');
-const coaching = require('../models/coaching.model');
 const { HttpError } = require('../middleware/errors');
 const notifyMember = require('../services/notify-member');
 const realtime = require('../services/realtime');
@@ -90,23 +89,34 @@ async function removeDietitian(req, res) {
   res.status(204).end();
 }
 
-/** POST /admin/assignments/bulk { dietitianId, memberIds: [up to 100] }: put many members under one dietitian. */
+/**
+ * POST /admin/assignments/bulk { dietitianId, memberIds: [up to 100], confirmed?: { memberId: fromDietitianId } }:
+ * put many members under one dietitian. Members who have another dietitian are moved only when listed in
+ * "confirmed"; otherwise 409 REASSIGN_NOT_CONFIRMED lists them and nothing changes.
+ */
 async function bulkAssign(req, res) {
-  const { dietitianId, memberIds } = req.body ?? {};
+  const { dietitianId, memberIds, confirmed = {} } = req.body ?? {};
   if (typeof dietitianId !== 'string' || !dietitianId || dietitianId.length > 128)
     throw new HttpError(400, 'INVALID_VALUE', '"dietitianId" must be a dietitian id.');
   if (!Array.isArray(memberIds) || !memberIds.length || memberIds.length > 100 ||
       memberIds.some((m) => typeof m !== 'string' || !m || m.length > 128))
     throw new HttpError(400, 'INVALID_VALUE', '"memberIds" must list 1 to 100 member ids.');
-  const result = await admin.bulkAssign([...new Set(memberIds)], dietitianId, req.user.id);
+  if (!confirmed || typeof confirmed !== 'object' || Array.isArray(confirmed))
+    throw new HttpError(400, 'INVALID_VALUE', '"confirmed" must map member ids to dietitian ids.');
+  const result = await admin.bulkAssign([...new Set(memberIds)], dietitianId, req.user.id, confirmed);
   if (!result) throw new HttpError(400, 'DIETITIAN_NOT_AVAILABLE', 'That dietitian does not exist or is disabled.');
-  const who = await members.get(dietitianId);
+  if (result.conflicts) {
+    throw new HttpError(409, 'REASSIGN_NOT_CONFIRMED', 'Some of these members already have another dietitian. Confirm who should move.', result);
+  }
   const by = { id: req.user.id, role: 'admin', name: 'Admin' };
-  // A member's chat belongs to them and their dietitian: a change of dietitian empties the live rooms.
-  for (const memberId of new Set(memberIds)) void realtime.resetMember(memberId);
-  for (const memberId of new Set(memberIds)) notifyMember.assigned(memberId, who?.name, by);
-  notifyMember.clientsAssigned(dietitianId, result.assigned, null, by);
-  res.json({ dietitianId, ...result });
+  if (result.assigned.length) {
+    const who = await members.get(dietitianId);
+    // A member's chat belongs to them and their dietitian: a change of dietitian empties the live rooms.
+    for (const memberId of result.assigned) void realtime.resetMember(memberId);
+    for (const memberId of result.assigned) notifyMember.assigned(memberId, who?.name, by);
+    notifyMember.clientsAssigned(dietitianId, result.assigned.length, null, by);
+  }
+  res.json({ dietitianId, assigned: result.assigned.length, moved: result.moved, already: result.already, skipped: result.skipped });
 }
 
 /** PATCH /admin/dietitians/:id { disabled } */
@@ -130,16 +140,22 @@ async function listMembers(req, res) {
   res.json({ ...result, page, pageSize: limit });
 }
 
-/** PUT /admin/members/:id/assignment { dietitianId: string | null } */
+/**
+ * PUT /admin/members/:id/assignment { dietitianId: string | null, expectedDietitianId?: string | null }.
+ * With "expectedDietitianId", a member whose dietitian changed meanwhile is left as they are (409).
+ */
 async function setAssignment(req, res) {
   const dietitianId = req.body?.dietitianId;
   if (dietitianId !== null && (typeof dietitianId !== 'string' || !dietitianId || dietitianId.length > 128))
     throw new HttpError(400, 'INVALID_VALUE', '"dietitianId" must be a dietitian id, or null to remove the assignment.');
+  const expected = req.body?.expectedDietitianId;
+  if (expected !== undefined && expected !== null && typeof expected !== 'string')
+    throw new HttpError(400, 'INVALID_VALUE', '"expectedDietitianId" must be a dietitian id or null.');
+  const { status, before } = await admin.setAssignment(req.params.id, dietitianId, req.user.id, expected);
+  if (status === 'no-member') throw new HttpError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
+  if (status === 'no-dietitian') throw new HttpError(400, 'DIETITIAN_NOT_AVAILABLE', 'That dietitian does not exist or is disabled.');
+  if (status === 'changed') throw new HttpError(409, 'ASSIGNMENT_CHANGED', "This member's dietitian was changed meanwhile. Check the list and try again.");
   // Saving the same dietitian again is not news for anybody.
-  const before = dietitianId ? (await coaching.status(req.params.id)).dietitianId : null;
-  const result = await admin.setAssignment(req.params.id, dietitianId, req.user.id);
-  if (result === 'no-member') throw new HttpError(404, 'MEMBER_NOT_FOUND', 'Member not found.');
-  if (result === 'no-dietitian') throw new HttpError(400, 'DIETITIAN_NOT_AVAILABLE', 'That dietitian does not exist or is disabled.');
   void realtime.resetMember(req.params.id);
   if (dietitianId && dietitianId !== before) {
     const [who, member] = await Promise.all([members.get(dietitianId), members.get(req.params.id)]);

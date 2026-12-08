@@ -31,12 +31,13 @@ async function overview() {
  *   todayClasses  today's classes (in the gym's time zone) with how many places are booked
  *   heat          workouts logged per day, last 12 weeks
  *   goals         how many members want to lose, keep or gain weight
+ *   mix           how many train at a gym or at home, by food type and sex (counts only)
  *   topMembers    the 3 with the most workouts this week
  *   dietitianLoad clients per dietitian
  */
 async function dashboard() {
   const zone = env.gymTimeZone;
-  const [compare, growth, recent, classes, heat, goals, top, load] = await Promise.all([
+  const [compare, growth, recent, classes, heat, goals, mix, top, load] = await Promise.all([
     db.query(
       `select
          (select count(*)::int from members where role = 'member'
@@ -67,6 +68,8 @@ async function dashboard() {
        where local_day >= (now() at time zone $1)::date - 83 group by local_day`, [zone]),
     // What the members who finished setup want to do: lose, keep or gain weight.
     db.query(`select b.goal, count(*)::int as n from body_profiles b join members m on m.user_id = b.user_id where m.role = 'member' group by b.goal`),
+    db.query(`select b.goes_to_gym as gym, b.diet_type as diet, b.sex, count(*)::int as n
+      from body_profiles b join members m on m.user_id = b.user_id where m.role = 'member' group by 1, 2, 3`),
     // The members who logged the most workouts in the last 7 days.
     db.query(
       `select m.user_id as id, m.name, m.email, m.image, count(*)::int as workouts
@@ -85,7 +88,7 @@ async function dashboard() {
   return {
     openCases: caseCounts.open, escalatedCases: caseCounts.escalated,
     compare: compare.rows[0], growth: growth.rows, recentMembers: recent.rows, todayClasses: classes.rows,
-    heat: heat.rows, goals: goals.rows, topMembers: top.rows, dietitianLoad: load.rows,
+    heat: heat.rows, goals: goals.rows, mix: mix.rows, topMembers: top.rows, dietitianLoad: load.rows,
   };
 }
 
@@ -223,40 +226,73 @@ async function listMembers({ search, filter, limit, offset }) {
   return { members: rows.map(({ total, ...r }) => r), total: rows[0]?.total ?? 0 };
 }
 
-/** dietitianId = null removes the assignment. Returns 'ok' | 'no-member' | 'no-dietitian'. */
-async function setAssignment(memberId, dietitianId, adminId) {
-  const member = await db.query("select 1 from members where user_id = $1 and role = 'member'", [memberId]);
-  if (!member.rowCount) return 'no-member';
-  if (dietitianId === null) {
-    await db.query('delete from client_assignments where member_id = $1', [memberId]);
-    return 'ok';
-  }
-  const d = await db.query("select 1 from members where user_id = $1 and role = 'dietitian' and not disabled", [dietitianId]);
-  if (!d.rowCount) return 'no-dietitian';
-  await db.query(
-    `insert into client_assignments (member_id, dietitian_id, assigned_by, accepted_at) values ($1, $2, $3, now())
+// Changes of dietitian happen one at a time, so what was checked is still true when it is written.
+const lockAssignments = (client) => client.query("select pg_advisory_xact_lock(hashtext('client-assignments'))");
+
+const upsertAssignments = (client, memberIds, dietitianId, adminId) =>
+  client.query(
+    `insert into client_assignments (member_id, dietitian_id, assigned_by, accepted_at)
+     select m.user_id, $2, $3, now() from members m where m.user_id = any($1::text[]) and m.role = 'member'
      on conflict (member_id) do update set dietitian_id = excluded.dietitian_id, assigned_by = excluded.assigned_by,
        assigned_at = case when client_assignments.dietitian_id = excluded.dietitian_id then client_assignments.assigned_at else now() end,
        accepted_at = coalesce(client_assignments.accepted_at, now())`,
-    [memberId, dietitianId, adminId]
+    [memberIds, dietitianId, adminId]
   );
-  return 'ok';
+
+/**
+ * dietitianId = null removes the assignment. `expected` (optional) is the dietitian the admin was looking at
+ * (null: none): when it is no longer so, nothing changes. Returns { status, before } with status
+ * 'ok' | 'no-member' | 'no-dietitian' | 'changed'.
+ */
+async function setAssignment(memberId, dietitianId, adminId, expected) {
+  return db.transaction(async (client) => {
+    await lockAssignments(client);
+    const member = await client.query("select 1 from members where user_id = $1 and role = 'member'", [memberId]);
+    if (!member.rowCount) return { status: 'no-member' };
+    const before = (await client.query('select dietitian_id from client_assignments where member_id = $1', [memberId])).rows[0]?.dietitian_id ?? null;
+    if (expected !== undefined && expected !== before && dietitianId !== before) return { status: 'changed', before };
+    if (dietitianId === null) {
+      await client.query('delete from client_assignments where member_id = $1', [memberId]);
+      return { status: 'ok', before };
+    }
+    const d = await client.query("select 1 from members where user_id = $1 and role = 'dietitian' and not disabled", [dietitianId]);
+    if (!d.rowCount) return { status: 'no-dietitian' };
+    await upsertAssignments(client, [memberId], dietitianId, adminId);
+    return { status: 'ok', before };
+  });
 }
 
-/** Assigns many members to one dietitian in one go. Returns { assigned, skipped }. */
-async function bulkAssign(memberIds, dietitianId, adminId) {
+/**
+ * Assigns many members to one dietitian in one go. Nobody is taken from another dietitian unless the admin
+ * confirmed that very move: `confirmed` maps a member id to the dietitian they were shown as leaving. With any
+ * move not confirmed (or changed since), nothing is written and { conflicts, free, already } comes back.
+ * Otherwise { assigned: [ids that changed], moved, already, skipped }. null: the dietitian is not available.
+ */
+async function bulkAssign(memberIds, dietitianId, adminId, confirmed = {}) {
   return db.transaction(async (client) => {
+    await lockAssignments(client);
     const d = await client.query("select 1 from members where user_id = $1 and role = 'dietitian' and not disabled", [dietitianId]);
     if (!d.rowCount) return null;
-    const { rowCount } = await client.query(
-      `insert into client_assignments (member_id, dietitian_id, assigned_by, accepted_at)
-       select m.user_id, $2, $3, now() from members m where m.user_id = any($1::text[]) and m.role = 'member'
-       on conflict (member_id) do update set dietitian_id = excluded.dietitian_id, assigned_by = excluded.assigned_by,
-         assigned_at = case when client_assignments.dietitian_id = excluded.dietitian_id then client_assignments.assigned_at else now() end,
-         accepted_at = coalesce(client_assignments.accepted_at, now())`,
-      [memberIds, dietitianId, adminId]
+    const { rows } = await client.query(
+      `select m.user_id as id, m.name, m.email, a.dietitian_id as "fromId", a.accepted_at as "acceptedAt",
+              coalesce(nullif(f.name, ''), f.email) as "fromName"
+       from members m
+       left join client_assignments a on a.member_id = m.user_id
+       left join members f on f.user_id = a.dietitian_id
+       where m.user_id = any($1::text[]) and m.role = 'member'
+       order by lower(m.name), m.email`,
+      [memberIds]
     );
-    return { assigned: rowCount, skipped: memberIds.length - rowCount };
+    const others = rows.filter((r) => r.fromId && r.fromId !== dietitianId);
+    // Already theirs (and accepted): left alone, and nobody is told again.
+    const changed = rows.filter((r) => r.fromId !== dietitianId || !r.acceptedAt);
+    const already = rows.length - changed.length;
+    if (others.some((r) => confirmed[r.id] !== r.fromId)) {
+      return { conflicts: others.map(({ acceptedAt, ...r }) => r), free: changed.length - others.length, already };
+    }
+    const assigned = changed.map((r) => r.id);
+    if (assigned.length) await upsertAssignments(client, assigned, dietitianId, adminId);
+    return { assigned, moved: others.length, already, skipped: memberIds.length - rows.length };
   });
 }
 
