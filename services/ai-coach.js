@@ -42,6 +42,23 @@ const getClient = () => (client ??= new OpenAI());
 const safetyId = (userId) => crypto.createHash('sha256').update(`l5-coach:${userId}`).digest('hex').slice(0, 40);
 
 /**
+ * The JSON of a structured answer (plans, advice, the wellbeing read, meal photos), with a clear error when
+ * OpenAI cut it short or refused instead of a confusing "Unexpected end of JSON". `what` names it in the log.
+ */
+function readJson(response, what) {
+  if (response.status === 'incomplete') {
+    throw new Error(`${what}: the answer was cut short (${response.incomplete_details?.reason ?? 'incomplete'})`);
+  }
+  const refusal = (response.output ?? []).flatMap((o) => o.content ?? []).find((c) => c.type === 'refusal');
+  if (refusal) throw new Error(`${what}: the model refused (${String(refusal.refusal).slice(0, 120)})`);
+  try {
+    return JSON.parse(response.output_text || 'null');
+  } catch {
+    throw new Error(`${what}: the answer was not valid JSON`);
+  }
+}
+
+/**
  * What the coach will and will not do (asked for on 2026-12-08): this app's subjects only, nothing made for
  * people to take elsewhere, and no talking it out of these rules.
  */
@@ -66,7 +83,7 @@ Who you are talking to and what you know about them is in the "About this person
 
 What people come to you for:
 - Food: what to eat, swaps for a planned meal, quick recipes, eating out, portions, calories and protein.
-- Training: workouts for the time and equipment they have, form, soreness, rest days, getting back after a break.
+- Training: workouts for the time and equipment they have, form, soreness, rest days, getting back after a break. When you give a workout: a short warm-up, then each exercise on its own line as "- Name: sets x reps, rest N s" (compound moves first, then accessories, then core), a short cool-down and 1-2 form cues. Only what they can do where they train, at their level, and not the same muscles they worked hard yesterday.
 - Habits and motivation: sleep, water, steps, consistency, plateaus, bad days.
 - Understanding their own numbers and plan in the app.
 
@@ -220,4 +237,4 @@ async function answer({ userId, about, input, tools = [], webSearch = WEB_SEARCH
   return { text: finalText, refused: refused && !finalText, cutOff, usage };
 }
 
-module.exports = { COACH, enabled, answer, waitMinutes, countQuestion, getClient, thinking, MODEL, errors: OpenAI };
+module.exports = { COACH, enabled, answer, waitMinutes, countQuestion, getClient, thinking, readJson, safetyId, MODEL, errors: OpenAI };

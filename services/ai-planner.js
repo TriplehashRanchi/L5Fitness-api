@@ -18,6 +18,7 @@
  * and how the last week went. A day someone else planned (a dietitian) is left alone. Plans are written by
  * 'l5-coach' and a dietitian can change or delete them in the console like any other.
  */
+
 const crypto = require('node:crypto');
 const coach = require('./ai-coach');
 const notifyMember = require('./notify-member');
@@ -337,8 +338,11 @@ Workout:
 - WHERE THEY TRAIN (given about the member) is strict: every exercise must be doable there. At a level that suits and challenges them (age, activity level and goal), unless their health says otherwise.
 - Fit it to their goal, level and weekly target: spread training days through the week with rest or active recovery between. Train different muscle groups from the day before.
 - Low energy, poor sleep or high stress in the check-ins: lighter sessions. Fat loss: strength plus some cardio. Gain: progressive strength training.
-- title: max 60 characters. durationMin: 15 to 75. kcal: an honest estimate. instructions, max 1800 characters, in exactly this layout: a heading on its own line ("Warm-up", "Exercises", "Cool-down", "Tips", in their language) followed by its lines, each starting "- ". Every exercise line is "Name: sets x reps (or time), rest", e.g. "- Squats: 3 x 12, rest 60 s". 4 to 7 exercises on a training day; 2-3 short form cues under Tips.
-- A rest day is fine: then give a gentle 15-25 minute walk or mobility routine, or null when they must not exercise.
+- Build each session like a real coach: compound moves first (squat, hinge, push, pull, lunge, carry), then 1-2 accessories, then core. Beginners: simple, stable versions (goblet squat, machine or dumbbell press, lat pulldown, wall or knee push-ups) at 2-3 sets of 10-15. Intermediate and up: 3-4 sets, 6-12 reps on main lifts. Rest 60-120 s on main lifts, 45-75 s on accessories.
+- focus: the day's main muscles, one of upper (chest, back, shoulders, arms), push (chest, shoulders, triceps), pull (back, biceps), lower (legs and glutes), full (whole body), core, cardio, mobility.
+- title: max 60 characters, says the day's focus (e.g. "Lower body strength"). durationMin: 15 to 75, the real time including warm-up and rest. kcal: an honest estimate.
+- warmup: 1 to 3 short lines (5-8 minutes, e.g. "5 min brisk walk", "10 arm circles each way"). exercises: 4 to 7 on a training day, 2 to 5 on an easy day; each with name (the common gym name, short), sets (1-5), reps (e.g. "12", "10 each leg", "30 s", "20 min"), restSec (0 for a timed cardio block), and homeSwap: a bodyweight or household version when the exercise needs gym equipment and they may train at home, else null. cooldown: 1 to 2 short lines. tips: 2 or 3 short form or safety cues for THIS session.
+- A rest day is fine: then a gentle 15-25 minute walk or mobility routine (focus mobility), or null when they must not exercise.
 
 Health comes first (they act on this):
 - Fever, infection, flu, diarrhoea, or feeling unwell: NO training (workout null); light, easy food (khichdi, dal-rice, curd rice, idli, soups, coconut water, ORS), extra fluids, and say to see a doctor if it is high or lasts.
@@ -352,7 +356,7 @@ const PLANNER = `You are L5 Coach, an expert sports dietitian and strength coach
 
 ${RULES}
 
-Write titles, details, instructions and summary in the member's language (given at the top), numbers in digits. summary: one warm line for a phone notification about today's plan (max 120 characters), in their language.`;
+Write titles, details, warm-up, exercise names, cool-down, tips and summary in the member's language (given at the top), numbers in digits. summary: one warm line for a phone notification about today's plan (max 120 characters), in their language.`;
 
 const ADV_RULE = `- advice: 4 to 6 short personal suggestions for the month (max 200 characters each), most important first, built on THEIR HABITS when given (what they skip, their weight trend, water and steps against target), each with a topic: steps (their step target, why that number, and easy ways to reach it: a walk after meals, stairs, calls on foot), water (their water target and how: a bottle at the desk, a glass before each meal), food (what matters most for them: their food type's protein sources, portion habits, their health), training (how to use the week), sleep (their hours and one habit), health (their conditions or readings, only when they have some). Use their numbers. Never repeat the plan itself.`;
 
@@ -369,7 +373,55 @@ The week:
 
 - advice: 4 to 6 short personal suggestions for the month (max 200 characters each), most important first, built on THEIR HABITS when given (what they skip, their weight trend, water and steps against target), each with a topic: steps (their step target, why that number, and easy ways to reach it: a walk after meals, stairs, calls on foot), water (their water target and how: a bottle at the desk, a glass before each meal), food (what matters most for them: their food type's protein sources, portion habits, their health), training (how to use the week), sleep (their hours and one habit), health (their conditions or readings, only when they have some). Use their numbers. Never repeat the plan itself.
 
-Write titles, details, instructions, progression, advice and summary in the member's language (given at the top), numbers in digits. summary: one warm line for a phone notification about their new month's plan (max 120 characters), in their language.`;
+Write titles, details, warm-up, exercise names, cool-down, tips, progression, advice and summary in the member's language (given at the top), numbers in digits. summary: one warm line for a phone notification about their new month's plan (max 120 characters), in their language.`;
+
+/** A workout day's main muscles, and which muscle groups each focus loads (to keep two days in a row apart). */
+const FOCUS = ['upper', 'push', 'pull', 'lower', 'full', 'core', 'cardio', 'mobility'];
+const LOADS = {
+  upper: ['chest', 'back', 'shoulders', 'arms'],
+  push: ['chest', 'shoulders', 'arms'],
+  pull: ['back', 'arms'],
+  lower: ['legs'],
+  full: ['legs', 'chest', 'back'],
+  core: [],
+  cardio: [],
+  mobility: [],
+};
+/** The words of the workout layout the app reads (headings on their own line, "- Name: detail" lines). */
+const LAYOUT = {
+  en: { warmup: 'Warm-up', exercises: 'Exercises', cooldown: 'Cool-down', tips: 'Tips', rest: 'rest', home: 'at home' },
+  ml: { warmup: 'വാം-അപ്പ്', exercises: 'വ്യായാമങ്ങൾ', cooldown: 'കൂൾ-ഡൗൺ', tips: 'ടിപ്സ്', rest: 'വിശ്രമം', home: 'വീട്ടിൽ' },
+  ta: { warmup: 'வார்ம்-அப்', exercises: 'பயிற்சிகள்', cooldown: 'கூல்-டவுன்', tips: 'குறிப்புகள்', rest: 'ஓய்வு', home: 'வீட்டில்' },
+  kn: { warmup: 'ವಾರ್ಮ್-ಅಪ್', exercises: 'ವ್ಯಾಯಾಮಗಳು', cooldown: 'ಕೂಲ್-ಡೌನ್', tips: 'ಸಲಹೆಗಳು', rest: 'ವಿಶ್ರಾಂತಿ', home: 'ಮನೆಯಲ್ಲಿ' },
+  te: { warmup: 'వార్మ్-అప్', exercises: 'వ్యాయామాలు', cooldown: 'కూల్-డౌన్', tips: 'చిట్కాలు', rest: 'విశ్రాంతి', home: 'ఇంట్లో' },
+};
+
+/**
+ * The workout as the text the app shows: each part's heading on its own line, then "- " lines; every
+ * exercise "- Name: 3 x 12, rest 60 s" (and the home version when there is one). Written by code, so the
+ * layout is always right whatever the model writes.
+ */
+function workoutText(w, language = 'en') {
+  const L = LAYOUT[language] ?? LAYOUT.en;
+  // One line each, without a bullet or list number the model may have added ("5 min walk" keeps its 5).
+  const line = (s, max = 160) => clean(String(s ?? '').replace(/\s*\n\s*/g, ' ').replace(/^\s*(?:[-•*]|\d+[.)])\s+/, ''), max);
+  const list = (items, max) => (Array.isArray(items) ? items : []).map((x) => line(x)).filter(Boolean).slice(0, max);
+  const moves = (Array.isArray(w.exercises) ? w.exercises : []).filter((e) => line(e?.name, 60)).slice(0, 8).map((e) => {
+    const sets = clamp(e.sets, 1, 6);
+    const reps = clean(String(e.reps ?? '').replace(/\s+/g, ' '), 30) || '10';
+    const rest = clamp(e.restSec, 0, 300);
+    const swap = line(e.homeSwap, 80);
+    const name = line(e.name, 60).replace(/:/g, ' ');
+    return `- ${name}: ${sets} x ${reps}${rest ? `, ${L.rest} ${rest} s` : ''}${swap ? ` (${L.home}: ${swap})` : ''}`;
+  });
+  const parts = [
+    [L.warmup, list(w.warmup, 3).map((x) => `- ${x}`)],
+    [L.exercises, moves],
+    [L.cooldown, list(w.cooldown, 2).map((x) => `- ${x}`)],
+    [L.tips, list(w.tips, 3).map((x) => `- ${x}`)],
+  ].filter(([, lines]) => lines.length);
+  return { text: parts.map(([h, lines]) => `${h}\n${lines.join('\n')}`).join('\n\n'), moves: moves.length };
+}
 
 const SCHEMA = {
   type: 'object',
@@ -394,11 +446,29 @@ const SCHEMA = {
           type: 'object',
           properties: {
             title: { type: 'string' },
+            focus: { type: 'string', enum: FOCUS },
             durationMin: { type: 'integer' },
             kcal: { type: 'integer' },
-            instructions: { type: 'string' },
+            warmup: { type: 'array', items: { type: 'string' } },
+            exercises: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  sets: { type: 'integer' },
+                  reps: { type: 'string' },
+                  restSec: { type: 'integer' },
+                  homeSwap: { type: ['string', 'null'] },
+                },
+                required: ['name', 'sets', 'reps', 'restSec', 'homeSwap'],
+                additionalProperties: false,
+              },
+            },
+            cooldown: { type: 'array', items: { type: 'string' } },
+            tips: { type: 'array', items: { type: 'string' } },
           },
-          required: ['title', 'durationMin', 'kcal', 'instructions'],
+          required: ['title', 'focus', 'durationMin', 'kcal', 'warmup', 'exercises', 'cooldown', 'tips'],
           additionalProperties: false,
         },
         { type: 'null' },
@@ -436,15 +506,24 @@ const clean = (s, max) => String(s ?? '').replace(/\s+\n/g, '\n').trim().slice(0
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(n) || 0)));
 
 /** The model's plan, made safe for the database. Throws when it is unusable. */
-function sanitize(raw, { minMeals = 3 } = {}) {
+function sanitize(raw, { minMeals = 3, language = 'en' } = {}) {
   const meals = (Array.isArray(raw?.meals) ? raw.meals : [])
     .filter((m) => SLOTS.includes(m?.mealSlot) && clean(m.title, 100))
     .slice(0, 8)
     .map((m) => ({ mealSlot: m.mealSlot, title: clean(m.title, 100), details: clean(m.details, 300) || null, calories: clamp(m.calories, 0, 3000) }));
   if (meals.length < minMeals) throw new Error(`the plan had ${meals.length} usable meals`);
   const w = raw?.workout;
-  const workout = w && clean(w.title, 80) && clean(w.instructions, 4000)
-    ? { title: clean(w.title, 80), durationMin: clamp(w.durationMin, 5, 120), kcal: clamp(w.kcal, 0, 1500), instructions: clean(w.instructions, 4000) }
+  // The model gives the parts (exercises, sets, reps…); the text is laid out here. Older plain text is kept as it is.
+  const built = w && Array.isArray(w.exercises) ? workoutText(w, language) : null;
+  const instructions = built ? (built.moves ? built.text : '') : clean(w?.instructions, 4000);
+  const workout = w && clean(w.title, 80) && instructions
+    ? {
+        title: clean(w.title, 80),
+        durationMin: clamp(w.durationMin, 5, 120),
+        kcal: clamp(w.kcal, 0, 1500),
+        instructions: built ? instructions.slice(0, 4000) : clean(instructions, 4000),
+        focus: FOCUS.includes(w.focus) ? w.focus : null,
+      }
     : null;
   return { meals, workout, summary: clean(raw?.summary, 200) };
 }
@@ -460,7 +539,7 @@ async function draft(text, fix = null) {
     text: { format: { type: 'json_schema', name: 'day_plan', schema: SCHEMA, strict: true } },
     input: [{ role: 'user', content: [{ type: 'input_text', text: `About this member\n\n${text}\n\nWrite today's plan.${fix ? `\n\n${fix}` : ''}` }] }],
   });
-  return JSON.parse(response.output_text || 'null');
+  return coach.readJson(response, 'day plan');
 }
 
 /**
@@ -473,7 +552,8 @@ async function planMember(member, day, { reason = null, replace = false, notify 
   const minMeals = keep.length ? 1 : 3;
   const eaten = keep.reduce((n, i) => n + (i.calories ?? 0), 0);
   const total = (p) => eaten + p.meals.reduce((n, m) => n + m.calories, 0);
-  let plan = sanitize(await draft(text), { minMeals });
+  const language = member.language ?? 'en';
+  let plan = sanitize(await draft(text), { minMeals, language });
   // Off the day's total by more than 12%, or gym exercises for someone at home: one more try, told what was wrong.
   const miss = (p) => (aim ? Math.abs(total(p) - aim.kcal) : 0);
   const wrongPlace = (p) => home && needsGym(p.workout);
@@ -481,7 +561,7 @@ async function planMember(member, day, { reason = null, replace = false, notify 
   if (aim && miss(plan) > aim.kcal * 0.12) fixes.push(`Your last plan added up to ${total(plan)} kcal, but today's total must be about ${aim.kcal} kcal. Write it again with portions that add up to ${aim.kcal} kcal (within 5%).`);
   if (wrongPlace(plan)) fixes.push(HOME_FIX);
   if (fixes.length) {
-    const second = sanitize(await draft(text, fixes.join('\n')), { minMeals });
+    const second = sanitize(await draft(text, fixes.join('\n')), { minMeals, language });
     if (wrongPlace(plan) !== wrongPlace(second) ? wrongPlace(plan) : miss(second) <= miss(plan)) plan = second;
   }
   if (dryRun) return { status: 'done', plan, context: text, aim, total: total(plan) };
@@ -670,14 +750,14 @@ async function draftMonth(text, fix = null) {
     input: [{ role: 'user', content: [{ type: 'input_text', text: `About this member\n\n${text}\n\nWrite their week and its 4-week progression.${fix ? `\n\n${fix}` : ''}` }] }],
   });
   if (process.env.AI_LOG_USAGE === '1') console.log('[ai-planner] month usage', JSON.stringify(response.usage));
-  return JSON.parse(response.output_text || 'null');
+  return coach.readJson(response, 'month plan');
 }
 
 /** The model's week, made safe: 7 days (a missing day repeats an earlier one), 4 progression lines. Throws when unusable. */
-function sanitizeMonth(raw) {
+function sanitizeMonth(raw, { language = 'en' } = {}) {
   const days = (Array.isArray(raw?.days) ? raw.days : []).slice(0, 7).map((d) => {
     try {
-      return sanitize({ meals: d?.meals, workout: d?.workout, summary: '' });
+      return sanitize({ meals: d?.meals, workout: d?.workout, summary: '' }, { language });
     } catch {
       return null;
     }
@@ -698,6 +778,28 @@ function offTarget(week, aim) {
   if (!aim) return { worst: 0, days: [] };
   const off = week.days.map((d, n) => ({ n: n + 1, kcal: dayKcal(d), by: Math.abs(dayKcal(d) - aim.kcal) / aim.kcal }));
   return { worst: Math.max(...off.map((o) => o.by)), days: off.filter((o) => o.by > 0.12) };
+}
+
+/**
+ * What is wrong with the week's training: the same muscles hard two days running (Day 7 runs into Day 1)
+ * and more or fewer training days than their weekly target (one either way is fine). Returns { count, fixes }.
+ */
+function trainingIssues(week, target) {
+  const days = week.days;
+  const loads = (d) => (d.workout?.focus ? LOADS[d.workout.focus] ?? [] : []);
+  const clash = [];
+  days.forEach((d, n) => {
+    const next = days[(n + 1) % days.length];
+    if (n + 1 === days.length && days.length < 7) return;
+    const same = loads(d).filter((m) => loads(next).includes(m));
+    if (same.length) clash.push(`Day ${n + 1} and Day ${((n + 1) % days.length) + 1} both work ${same.join(', ')}`);
+  });
+  const trained = days.filter((d) => d.workout && !['mobility'].includes(d.workout.focus) && d.workout.durationMin >= 20).length;
+  const fixes = [];
+  if (clash.length) fixes.push(`In your last answer the same muscles were trained two days in a row: ${clash.join('; ')}. Rotate the focus (e.g. lower, upper, rest or cardio, lower, upper, core and cardio, mobility) so no muscle group is worked hard two days running, Day 7 into Day 1 included.`);
+  const off = target ? Math.abs(trained - target) > 1 : false;
+  if (off) fixes.push(`Your last answer had ${trained} training days, but their target is ${target} workouts a week. Write ${target} training days; the other days rest, a walk or mobility.`);
+  return { count: clash.length + (off ? 1 : 0), fixes };
 }
 
 /**
@@ -723,16 +825,21 @@ async function planMonth(member, { start, reason, data = null, snap = null, noti
   data ??= await load(member.id);
   snap ??= snapshot(member, data);
   const { text, aim, targets: set } = await monthContext(member, start, { ...data, strainedNow: !!snap.inputs.strained });
-  let week = sanitizeMonth(await draftMonth(text));
+  const language = member.language ?? 'en';
+  let week = sanitizeMonth(await draftMonth(text), { language });
   const off = offTarget(week, aim);
   const gymDays = (w) => (data.p.goesToGym === false ? w.days.filter((d) => needsGym(d.workout)).length : 0);
-  const wrong = gymDays(week);
+  const training = trainingIssues(week, set?.weeklyWorkouts);
   const fixes = [];
   if (off.days.length) fixes.push(`In your last answer these days did not add up to ${aim.kcal} kcal: ${off.days.map((o) => `Day ${o.n} = ${o.kcal} kcal`).join(', ')}. Write the week again with portions so EVERY day adds up to ${aim.kcal} kcal (within 5%).`);
-  if (wrong) fixes.push(HOME_FIX);
+  if (gymDays(week)) fixes.push(HOME_FIX);
+  fixes.push(...training.fixes);
   if (fixes.length) {
-    const second = sanitizeMonth(await draftMonth(text, fixes.join('\n')));
-    if (gymDays(second) < wrong || (gymDays(second) === wrong && offTarget(second, aim).worst <= off.worst)) week = second;
+    const second = sanitizeMonth(await draftMonth(text, fixes.join('\n')), { language });
+    // Keep whichever answer has fewer problems (gym kit at home, muscles two days running, training days, calories).
+    const problems = (w) => gymDays(w) * 2 + trainingIssues(w, set?.weeklyWorkouts).count + offTarget(w, aim).days.length;
+    const [a, b] = [problems(week), problems(second)];
+    if (b < a || (b === a && offTarget(second, aim).worst <= off.worst)) week = second;
   }
   const end = addDays(start, CYCLE_DAYS - 1);
   const { why, ...targets } = set;
@@ -813,12 +920,12 @@ async function addAdvice(member) {
     model: MODEL,
     store: false,
     ...coach.thinking(MODEL, 'low'),
-    max_output_tokens: 3000,
+    max_output_tokens: 6000,
     instructions,
     text: { format: { type: 'json_schema', name: 'month_advice', schema: ADVICE_SCHEMA, strict: true } },
     input: [{ role: 'user', content: [{ type: 'input_text', text: `About this member\n\n${text}\n\nWrite their advice for the month.` }] }],
   });
-  const advice = sanitizeAdvice(JSON.parse(response.output_text || 'null')?.advice);
+  const advice = sanitizeAdvice(coach.readJson(response, 'month advice')?.advice);
   if (!advice.length) throw new Error('the advice came back empty');
   const { why, ...targets } = set;
   await planner.saveAdvice(member.id, targets, advice);
@@ -904,5 +1011,5 @@ function start() {
 
 module.exports = {
   AUTHOR, MODEL, CYCLE_DAYS, dayTargets, aiPlansFor, isOn, planAccess, localNow, addDays, context, sanitize, sanitizeMonth, expand,
-  planInputs, fingerprint, whatChanged, due, offTarget, planMember, planMonth, needsGym, replan, rewrite, run, start, monthTargets, addAdvice, habitLines, weightTrend, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER,
+  planInputs, fingerprint, whatChanged, due, offTarget, trainingIssues, workoutText, planMember, planMonth, needsGym, replan, rewrite, run, start, monthTargets, addAdvice, habitLines, weightTrend, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER,
 };

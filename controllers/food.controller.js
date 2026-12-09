@@ -38,7 +38,7 @@ async function suggest(req, res) {
   const library = await foods.list();
   try {
     const lang = fromRequest(req);
-    const out = await vision.suggest({ client: coach.getClient(), model: coach.MODEL, imageUrl: await storage.signDownload(upload.key), library, language: lang });
+    const out = await vision.suggest({ client: coach.getClient(), model: coach.MODEL, imageUrl: await storage.signDownload(upload.key), library, language: lang, userId: req.user.id });
     // The foods by their names in the app's language, where the library has them.
     const names = new Map(library.map((f) => [f.id, f.names[lang]]));
     const suggestions = out.suggestions.map((s) => ({ ...s, name: names.get(s.foodId) || s.name }));

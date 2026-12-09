@@ -5,7 +5,7 @@
  */
 const nutrition = require('./nutrition');
 const { NAMES } = require('./language');
-const { thinking } = require('./ai-coach');
+const { thinking, readJson, safetyId } = require('./ai-coach');
 
 /** The answer's shape: OpenAI holds the model to it exactly (strict structured output). */
 const SCHEMA = {
@@ -26,13 +26,18 @@ const SCHEMA = {
         additionalProperties: false,
       },
     },
+    seen: {
+      type: 'array',
+      description: 'Foods you can clearly see that are NOT in the library, as short names in the member\'s language (e.g. "grilled chicken breast"). Empty if none.',
+      items: { type: 'string' },
+    },
   },
-  required: ['items'],
+  required: ['items', 'seen'],
   additionalProperties: false,
 };
 
 const SYSTEM = `You help a member of a gym's app in South India log a meal from a photo. Look at the plate and list the foods you can see, using ONLY foods from the library you are given (match by slug). Estimate how many household portions of each (a katori is a small bowl of about 150 ml; "each" means one piece or one item).
-Rules: if you are not sure what something is, leave it out rather than guess. Never give calories or nutrition numbers: the app works them out. If the photo is not food, or you cannot see food clearly, report no items. The member will check and change what you suggest.`;
+Rules: if you are not sure what something is, leave it out rather than guess. A food you can clearly see that has no match in the library goes in seen (its plain name), never forced onto a different library food. Never give calories or nutrition numbers: the app works them out. If the photo is not food, or you cannot see food clearly, report no items. The member will check and change what you suggest.`;
 
 const libraryLines = (library) => library.map((f) => `${f.slug} | ${f.names.en} | portions: ${f.portions.map((p) => `${p.id} (${p.unit})`).join(', ')}`).join('\n');
 
@@ -40,12 +45,13 @@ const libraryLines = (library) => library.map((f) => `${f.slug} | ${f.names.en} 
  * `client` is an OpenAI client. Returns { suggestions: [{ foodId, slug, name, portionId, count, confidence }], totals }.
  * Anything the model names that is not in the library is dropped. `language` is the member's app language.
  */
-async function suggest({ client, model, imageUrl, library, language = 'en' }) {
+async function suggest({ client, model, imageUrl, library, language = 'en', userId = null }) {
   const response = await client.responses.create({
     model,
     store: false,
     ...thinking(model, 'low'),
     max_output_tokens: 4000,
+    safety_identifier: userId ? safetyId(userId) : undefined,
     instructions: `${SYSTEM}\nThe member's app language is ${NAMES[language] ?? NAMES.en}. Any words meant for the member must be in that language. Slugs and portion ids stay exactly as written in the library.`,
     text: { format: { type: 'json_schema', name: 'report_meal', schema: SCHEMA, strict: true } },
     input: [{
@@ -56,13 +62,7 @@ async function suggest({ client, model, imageUrl, library, language = 'en' }) {
       ],
     }],
   });
-  let parsed = null;
-  try {
-    parsed = JSON.parse(response.output_text || 'null');
-  } catch {
-    parsed = null;
-  }
-  const call = { input: parsed };
+  const call = { input: readJson(response, 'meal photo') };
   const bySlug = new Map(library.map((f) => [f.slug, f]));
   const suggestions = [];
   const seen = new Set();
@@ -76,7 +76,9 @@ async function suggest({ client, model, imageUrl, library, language = 'en' }) {
   }
   const byId = new Map(library.map((f) => [f.id, f]));
   const estimate = suggestions.length ? nutrition.estimateMeal(byId, suggestions) : null;
-  return { suggestions, totals: estimate && !estimate.error ? estimate.totals : null };
+  const notListed = (Array.isArray(call.input?.seen) ? call.input.seen : [])
+    .map((s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).slice(0, 5);
+  return { suggestions, seen: notListed, totals: estimate && !estimate.error ? estimate.totals : null };
 }
 
 module.exports = { suggest, SCHEMA };

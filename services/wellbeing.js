@@ -190,13 +190,13 @@ async function writeRead(memberId, today, language) {
     store: false,
     ...coach.thinking(coach.MODEL, 'low'),
     max_output_tokens: 4000,
-    safety_identifier: memberId,
+    safety_identifier: coach.safetyId(memberId),
     instructions: READER,
     text: { format: { type: 'json_schema', name: 'wellbeing_read', schema: READ_SCHEMA, strict: true } },
     input: [{ role: 'user', content: [{ type: 'input_text', text: await brief(memberId, view, language) }] }],
   });
   if (process.env.AI_LOG_USAGE === '1') console.log('[wellbeing] usage', JSON.stringify(response.usage));
-  const raw = JSON.parse(response.output_text || 'null');
+  const raw = coach.readJson(response, 'wellbeing read');
   const body = {
     headline: clean(raw?.headline, 120),
     points: (raw?.points ?? []).slice(0, 4).map((p) => ({ title: clean(p.title, 60), text: clean(p.text, 300), tone: p.tone === 'watch' ? 'watch' : 'good' })).filter((p) => p.title && p.text),
