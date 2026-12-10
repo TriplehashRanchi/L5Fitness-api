@@ -26,6 +26,7 @@ const sessionController = require('../controllers/session.controller');
 const familyController = require('../controllers/family.controller');
 const storyController = require('../controllers/story.controller');
 const foodController = require('../controllers/food.controller');
+const pointsController = require('../controllers/points.controller');
 const metrics = require('../services/metrics');
 const { auditMember } = require('../middleware/audit');
 const { idempotent } = require('../middleware/idempotent');
@@ -97,6 +98,10 @@ router.put('/me/reminders', progressController.setReminders);
 // Membership: what the member has, what it includes, and a request to cancel
 router.get('/me/membership', membershipController.mine);
 router.post('/me/membership/cancel-request', membershipController.requestCancel);
+
+// Points and the weekly leaderboard (everyone is on it unless they hide)
+router.get('/me/leaderboard', pointsController.board);
+router.put('/me/leaderboard', pointsController.setVisibility);
 
 // Community: the communities the admin made for this member, their chats and missions (all opt-in)
 router.get('/me/community', communityController.mine);

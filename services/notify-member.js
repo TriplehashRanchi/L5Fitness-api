@@ -316,6 +316,17 @@ function reminder(userId, title, startsAt) {
 }
 
 
+// ── Leaderboard ───────────────────────────────────────────────────────────────────────────────
+
+/** Monday, to a member who scored last week: where they finished (`name` is their community, or the app). */
+function leaderboardWeek(memberId, { rank, count, name, points }) {
+  void tell(memberId, {
+    title: words(rank <= 3 ? 'You made the top 3 last week!' : "Last week's leaderboard"),
+    body: words('You finished #{rank} of {count} in {name} with {points} points. A new week starts now.', { rank, count, name: String(name).slice(0, 40), points }),
+    screen: 'home', kind: 'leaderboard', sender: fromGym('leaderboard'),
+  });
+}
+
 // ── Communities ───────────────────────────────────────────────────────────────────────────────
 
 /** To a member: staff invited them to a community. Opens the Chat tab, where Community lists it. */
@@ -349,7 +360,7 @@ function communityRequest(hostId, communityName, member) {
 module.exports = {
   communityInvited, communityApproved, communityRequest,
   words,
-  callBooked, callGivenBack, callCancelled, liveCancelled, reminder,
+  callBooked, callGivenBack, callCancelled, liveCancelled, reminder, leaderboardWeek,
   cancelRequested,
   casesOpened, checkIn,
   pauseStarted, restartRequested, pausedByStaff, resumed, assigned, aiPlanReady, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };

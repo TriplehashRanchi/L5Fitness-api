@@ -13,6 +13,7 @@ const rules = require('./services/rules');
 const reminders = require('./services/reminders');
 const aiPlanner = require('./services/ai-planner');
 const cleanup = require('./services/cleanup');
+const points = require('./services/points');
 
 const app = express();
 
@@ -57,6 +58,8 @@ reminders.start();
 aiPlanner.start();
 // Unused photos and old retry keys are cleared every few hours.
 cleanup.start();
+// Points for today and yesterday every half hour; on Monday, last week's leaderboard results.
+points.start();
 
 // Finish in-flight requests and close database connections on stop / redeploy.
 function shutdown(signal) {

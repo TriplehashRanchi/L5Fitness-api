@@ -133,4 +133,4 @@ async function milestones(memberId, today) {
   };
 }
 
-module.exports = { CATALOG, BY_CODE, milestones, streakOf };
+module.exports = { CATALOG, BY_CODE, milestones, streakOf, actionDays };
