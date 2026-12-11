@@ -37,11 +37,9 @@ const router = Router();
 
 router.get('/health', health);
 
-// Public pages for Google Play and anyone else: privacy policy, terms, and how to delete an account.
-const legal = require('../services/legal-pages');
-router.get('/privacy', legal.privacyPage);
-router.get('/terms', legal.termsPage);
-router.get('/delete-account', legal.deleteAccountPage);
+// The privacy policy, terms and account-deletion pages live on the console's site now; old links go there.
+for (const page of ['privacy', 'terms', 'delete-account'])
+  router.get(`/${page}`, (req, res) => res.redirect(301, `https://app.level5fitness.cloud/${page}`));
 
 // The console admin's own sign-in (email + password from the API's .env)
 router.post('/staff/login', adminLoginLimiter, adminController.adminLogin);
