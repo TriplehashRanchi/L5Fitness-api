@@ -5,6 +5,7 @@
  * under ONE community name they chose, with counts of actions: never weight, health details or photos. A member
  * may be in several communities.
  */
+const crypto = require('crypto');
 const db = require('../services/db');
 const { GYM_TODAY } = require('../services/gym-day');
 
@@ -255,7 +256,7 @@ async function lastMessages(cohortIds, viewerId) {
   const { rows } = await db.query(
     `select distinct on (g.cohort_id) g.cohort_id as "cohortId", ${GROUP_COLUMNS}, case when cg.main then null else cg.name end as "groupName" from ${GROUP_FROM}
        join community_groups cg on cg.id = g.group_id
-     where g.cohort_id = any($1::uuid[]) order by g.cohort_id, g.created_at desc`, [cohortIds]);
+     where g.cohort_id = any($1::uuid[]) ${NOT_HIDDEN('$2')} order by g.cohort_id, g.created_at desc`, [cohortIds, viewerId]);
   return new Map(rows.map((r) => [r.cohortId, { ...groupShape(r, viewerId), group: r.groupName }]));
 }
 
@@ -424,23 +425,32 @@ const GROUP_COLUMNS = `g.id, g.body, g.created_at as "createdAt", g.client_id as
 const GROUP_FROM = `cohort_messages g
   left join cohort_members cm on g.sender_role = 'member' and cm.member_id = g.sender_id and cm.cohort_id = g.cohort_id and cm.status = 'active'
   left join community_profiles cp on cp.member_id = cm.member_id`;
+/**
+ * A member's id is never sent to other members. `senderKey` is a short one-way code of it, so a phone that blocked
+ * someone can hide their new messages as they arrive. Staff have none: staff cannot be blocked.
+ */
+const senderKeyOf = (senderId) => crypto.createHash('sha256').update(`l5-sender:${senderId}`).digest('hex').slice(0, 16);
 const groupShape = (row, viewerId) => ({
   id: row.id, body: row.body, createdAt: row.createdAt, readAt: null, clientId: row.clientId,
   name: row.name ?? null, from: row.from, mine: row.senderId === viewerId,
+  senderKey: row.from === 'member' && row.senderId !== viewerId ? senderKeyOf(row.senderId) : null,
 });
+/** What a viewer does not see: messages of members they blocked, and messages they reported. `v` is the viewer's parameter, e.g. $3. */
+const NOT_HIDDEN = (v) => `and not exists (select 1 from member_blocks b where b.blocker_id = ${v} and b.blocked_id = g.sender_id)
+       and not exists (select 1 from message_reports r where r.reporter_id = ${v} and r.message_id = g.id)`;
 
 /** A page of a group's chat, oldest first; the same windows as the dietitian chat (after / before / newest). */
 async function groupMessages(groupId, viewerId, { after, before, limit = 40 } = {}) {
   if (after) {
     const { rows } = await db.query(
       `select ${GROUP_COLUMNS} from ${GROUP_FROM}
-       where g.group_id = $1 and date_trunc('milliseconds', g.created_at) >= $2 order by g.created_at limit 200`, [groupId, after]);
+       where g.group_id = $1 and date_trunc('milliseconds', g.created_at) >= $2 ${NOT_HIDDEN('$3')} order by g.created_at limit 200`, [groupId, after, viewerId]);
     return { messages: rows.map((r) => groupShape(r, viewerId)) };
   }
   const { rows } = await db.query(
     `select ${GROUP_COLUMNS} from ${GROUP_FROM}
-     where g.group_id = $1 and ($2::timestamptz is null or date_trunc('milliseconds', g.created_at) <= $2)
-     order by g.created_at desc limit $3`, [groupId, before ?? null, limit + 1]);
+     where g.group_id = $1 and ($2::timestamptz is null or date_trunc('milliseconds', g.created_at) <= $2) ${NOT_HIDDEN('$4')}
+     order by g.created_at desc limit $3`, [groupId, before ?? null, limit + 1, viewerId]);
   return { messages: rows.slice(0, limit).reverse().map((r) => groupShape(r, viewerId)), hasMore: rows.length > limit };
 }
 
@@ -485,7 +495,97 @@ async function deleteGroupMessage(id, { senderId } = {}) {
   return rows[0]?.groupId ?? null;
 }
 
+// ── Report and block ──────────────────────────────────────────────────────────────────────────
+
+const REPORT_REASONS = ['abuse', 'spam', 'sexual', 'unsafe', 'other'];
+
+/** A message a member can see in a community they are in, with who wrote it; null when there is none. */
+async function reportable(messageId, memberId) {
+  const { rows } = await db.query(
+    `select g.id, g.body, g.cohort_id as "cohortId", g.group_id as "groupId", g.sender_id as "senderId", g.sender_role as "from",
+       case when g.sender_role = 'member' then cp.display_name else g.staff_name end as name
+     from cohort_messages g
+       join cohort_members me on me.cohort_id = g.cohort_id and me.member_id = $2 and me.status = 'active'
+       left join community_profiles cp on g.sender_role = 'member' and cp.member_id = g.sender_id
+     where g.id = $1`, [messageId, memberId]);
+  return rows[0] ?? null;
+}
+
+/** Saves a report (once per member and message). Returns the report, or null when there was no such message. */
+async function reportMessage(messageId, reporterId, reason) {
+  const m = await reportable(messageId, reporterId);
+  if (!m || m.senderId === reporterId) return null;
+  const { rows } = await db.query(
+    `insert into message_reports (reporter_id, message_id, cohort_id, group_id, sender_id, sender_role, sender_name, body, reason)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     on conflict (reporter_id, message_id) where message_id is not null do update set reason = excluded.reason
+     returning id, cohort_id as "cohortId", sender_name as "senderName", body`,
+    [reporterId, m.id, m.cohortId, m.groupId, m.senderId, m.from, m.name ?? null, m.body, reason]);
+  return rows[0];
+}
+
+/** Blocks whoever wrote the message. Only members can be blocked; null when it cannot be done. */
+async function blockSenderOf(messageId, blockerId) {
+  const m = await reportable(messageId, blockerId);
+  if (!m || m.from !== 'member' || m.senderId === blockerId) return null;
+  await db.query('insert into member_blocks (blocker_id, blocked_id) values ($1, $2) on conflict do nothing', [blockerId, m.senderId]);
+  return { key: senderKeyOf(m.senderId), name: m.name ?? null };
+}
+
+/** Everyone this member blocked, as the app lists them (never an id of the other person). */
+async function blocksOf(memberId) {
+  const { rows } = await db.query(
+    `select b.id, b.blocked_id as "blockedId", b.created_at as "createdAt",
+       (select cp.display_name from community_profiles cp where cp.member_id = b.blocked_id) as name
+     from member_blocks b where b.blocker_id = $1 order by b.created_at desc`, [memberId]);
+  return rows.map((r) => ({ id: r.id, name: r.name ?? null, key: senderKeyOf(r.blockedId), createdAt: r.createdAt }));
+}
+
+async function unblock(id, blockerId) {
+  const { rowCount } = await db.query('delete from member_blocks where id = $1 and blocker_id = $2', [id, blockerId]);
+  return rowCount > 0;
+}
+
+/** The senderKeys a member has blocked: the phone hides messages that arrive live from them. */
+async function blockedKeys(memberId) {
+  const { rows } = await db.query('select blocked_id as "blockedId" from member_blocks where blocker_id = $1', [memberId]);
+  return rows.map((r) => senderKeyOf(r.blockedId));
+}
+
+/** Reports for the team: the admin sees all, a dietitian those of communities they host. */
+async function listReports({ hostId = null, status = 'open' } = {}) {
+  const { rows } = await db.query(
+    `select r.id, r.message_id as "messageId", r.cohort_id as "cohortId", c.name as "communityName", r.group_id as "groupId",
+       r.sender_id as "senderId", r.sender_role as "senderRole", r.sender_name as "senderName", r.body, r.reason, r.status,
+       r.created_at as "createdAt", r.handled_at as "handledAt",
+       (select cp.display_name from community_profiles cp where cp.member_id = r.reporter_id) as "reporterName"
+     from message_reports r join cohorts c on c.id = r.cohort_id
+     where ($1::text is null or r.status = $1)
+       and ($2::text is null or exists (select 1 from cohort_staff h where h.cohort_id = r.cohort_id and h.staff_id = $2))
+     order by r.created_at desc limit 200`, [status === 'all' ? null : status, hostId]);
+  return rows;
+}
+
+async function getReport(id) {
+  const { rows } = await db.query(
+    `select id, message_id as "messageId", cohort_id as "cohortId", group_id as "groupId", sender_id as "senderId", sender_role as "senderRole", status
+     from message_reports where id = $1`, [id]);
+  return rows[0] ?? null;
+}
+
+async function closeReport(id, status, by) {
+  await db.query(`update message_reports set status = $2, handled_by = $3, handled_at = now() where id = $1 and status = 'open'`, [id, status, by]);
+}
+
+async function openReportCount({ hostId = null } = {}) {
+  const { rows } = await db.query(
+    `select count(*)::int as n from message_reports r where r.status = 'open'
+       and ($1::text is null or exists (select 1 from cohort_staff h where h.cohort_id = r.cohort_id and h.staff_id = $1))`, [hostId]);
+  return rows[0].n;
+}
+
 module.exports = {
+  senderKeyOf, REPORT_REASONS, reportMessage, blockSenderOf, blocksOf, unblock, blockedKeys, listReports, getReport, closeReport, openReportCount,
   REGIONS, METRICS, JOIN_MODES, CHAT_MODES, GOALS, SEXES, DIETS,
   memberFacts, fits, fitting, full,
   listCohorts, getCohort, saveCohort, deleteCohort, isHost, usesImage,

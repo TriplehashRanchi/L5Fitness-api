@@ -218,7 +218,11 @@ async function postGroup(g, sender, req) {
     throw new HttpError(429, 'TOO_MANY_MESSAGES', 'You are sending messages very quickly. Wait a moment and try again.');
   const saved = await community.addGroupMessage(g, sender, body, clientId);
   if (!saved) throw new HttpError(409, 'DUPLICATE_ID', 'That message id was already used. Please send it again.');
-  if (saved.fresh) realtime.groupMessage(threadOf(g.id), sender.id, saved.message);
+  if (saved.fresh) {
+    // Others get a short one-way code of a member sender, so a phone that blocked them can hide it as it arrives.
+    const senderKey = sender.role === 'member' ? community.senderKeyOf(sender.id) : null;
+    realtime.groupMessage(threadOf(g.id), sender.id, { ...saved.message, senderKey });
+  }
   return saved.message;
 }
 
@@ -254,7 +258,7 @@ async function groupChat(req, res) {
   res.json({
     joined: true, group: await groupInfo(g, c), displayName: profile?.displayName ?? null,
     cannotWrite: cannotWrite(g, { staff: false, row }), mutedUntil: isMuted(row) ? row.mutedUntil : null,
-    threadId: threadOf(g.id), ...list, seenAt: null,
+    threadId: threadOf(g.id), ...list, seenAt: null, blocked: await community.blockedKeys(req.user.id),
   });
 }
 
@@ -273,6 +277,41 @@ async function deleteMyGroupMessage(req, res) {
   const groupId = await community.deleteGroupMessage(req.params.mid, { senderId: req.user.id });
   if (!groupId) throw new HttpError(404, 'MESSAGE_NOT_FOUND', 'That message was not found.');
   realtime.groupDeleted(threadOf(groupId), req.params.mid);
+  res.status(204).end();
+}
+
+// Report and block (App Store guideline 1.2): a member reports a message to the team, or blocks its writer.
+
+async function readableMessage(req) {
+  if (!isUuid(req.params.mid)) throw new HttpError(404, 'MESSAGE_NOT_FOUND', 'That message was not found.');
+  return req.params.mid;
+}
+
+/** POST /me/community/chat/:mid/report { reason }: the team reviews it in the console; the reporter stops seeing it. */
+async function reportMessage(req, res) {
+  const id = await readableMessage(req);
+  const reason = community.REPORT_REASONS.includes(req.body?.reason) ? req.body.reason : null;
+  if (!reason) throw new HttpError(400, 'INVALID_VALUE', 'Choose a reason for the report.');
+  if (!(await community.reportMessage(id, req.user.id, reason))) throw new HttpError(404, 'MESSAGE_NOT_FOUND', 'That message was not found.');
+  res.status(201).json({ ok: true });
+}
+
+/** POST /me/community/chat/:mid/block: stops showing this member's messages to the one asking (staff cannot be blocked). */
+async function blockWriter(req, res) {
+  const id = await readableMessage(req);
+  const who = await community.blockSenderOf(id, req.user.id);
+  if (!who) throw new HttpError(404, 'MESSAGE_NOT_FOUND', 'That member cannot be blocked.');
+  res.status(201).json({ blocked: who });
+}
+
+/** GET /me/community/blocks */
+async function myBlocks(req, res) {
+  res.json({ blocks: await community.blocksOf(req.user.id) });
+}
+
+/** DELETE /me/community/blocks/:id */
+async function unblockPerson(req, res) {
+  if (!isUuid(req.params.id) || !(await community.unblock(req.params.id, req.user.id))) throw new HttpError(404, 'NOT_FOUND', 'That block was not found.');
   res.status(204).end();
 }
 
@@ -319,6 +358,29 @@ async function staffDeleteGroupMessage(req, res) {
   res.status(204).end();
 }
 
+/** GET /dietitian/community/reports?status=open|removed|dismissed|all */
+async function staffReports(req, res) {
+  const status = ['open', 'removed', 'dismissed', 'all'].includes(req.query.status) ? req.query.status : 'open';
+  const hostId = req.staff.role === 'admin' ? null : req.user.id;
+  const [reports, open] = await Promise.all([community.listReports({ hostId, status }), community.openReportCount({ hostId })]);
+  res.json({ reports: reports.map(({ senderId, ...r }) => r), open });
+}
+
+/** POST /dietitian/community/reports/:id { action: 'remove' | 'dismiss' }: remove the message, or leave it and close the report. */
+async function handleReport(req, res) {
+  const r = isUuid(req.params.id) ? await community.getReport(req.params.id) : null;
+  if (!r) throw new HttpError(404, 'NOT_FOUND', 'That report was not found.');
+  await cohortFor(req, r.cohortId);
+  const action = req.body?.action;
+  if (action !== 'remove' && action !== 'dismiss') throw new HttpError(400, 'INVALID_VALUE', 'Choose remove or dismiss.');
+  if (action === 'remove' && r.messageId) {
+    const groupId = await community.deleteGroupMessage(r.messageId);
+    if (groupId) realtime.groupDeleted(threadOf(groupId), r.messageId);
+  }
+  await community.closeReport(r.id, action === 'remove' ? 'removed' : 'dismissed', req.user.id);
+  res.json({ ok: true, open: await community.openReportCount({ hostId: req.staff.role === 'admin' ? null : req.user.id }) });
+}
+
 /**
  * GET /me/chats → what the member's Chat tab lists: their dietitian (last message, unread) and their
  * communities (how many, unread, the newest message). Opening this marks nothing read.
@@ -355,4 +417,4 @@ async function myChats(req, res) {
   });
 }
 
-module.exports = { myChats, groupChat, sendGroup, deleteMyGroupMessage, staffGroupChat, staffSendGroup, staffDeleteGroupMessage, myChat, sendMine, clientChat, sendToClient, unread, inbox, adminChat, sendToAdmin, staffChats, staffChat, sendToDietitian };
+module.exports = { reportMessage, blockWriter, myBlocks, unblockPerson, staffReports, handleReport, myChats, groupChat, sendGroup, deleteMyGroupMessage, staffGroupChat, staffSendGroup, staffDeleteGroupMessage, myChat, sendMine, clientChat, sendToClient, unread, inbox, adminChat, sendToAdmin, staffChats, staffChat, sendToDietitian };
