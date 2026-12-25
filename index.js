@@ -14,6 +14,7 @@ const reminders = require('./services/reminders');
 const aiPlanner = require('./services/ai-planner');
 const cleanup = require('./services/cleanup');
 const points = require('./services/points');
+const events = require('./services/events');
 
 const app = express();
 
@@ -60,6 +61,8 @@ aiPlanner.start();
 cleanup.start();
 // Points for today and yesterday every half hour; on Monday, last week's leaderboard results.
 points.start();
+// Events: tells members one is on, and those who took part when the results are out.
+events.start();
 
 // Finish in-flight requests and close database connections on stop / redeploy.
 function shutdown(signal) {

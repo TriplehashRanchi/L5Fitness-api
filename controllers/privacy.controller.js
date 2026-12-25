@@ -56,6 +56,8 @@ const SECTIONS = [
   ['communityMessages', 'cohort_messages', 'member_id', 'created_at desc'],
   ['badges', 'badges', 'member_id', 'earned_at desc'],
   ['points', 'member_points', 'member_id', 'day desc'],
+  ['events', 'event_members', 'member_id', 'joined_at desc'],
+  ['eventDays', 'event_entries', 'member_id', 'day desc'],
   ['story', 'stories', 'member_id', null],
   ['storyCheers', 'story_cheers', 'member_id', 'created_at desc'],
   ['calls', 'appointment_slots', 'member_id', 'starts_at desc'],

@@ -27,6 +27,7 @@ const familyController = require('../controllers/family.controller');
 const storyController = require('../controllers/story.controller');
 const foodController = require('../controllers/food.controller');
 const pointsController = require('../controllers/points.controller');
+const eventController = require('../controllers/event.controller');
 const metrics = require('../services/metrics');
 const { auditMember } = require('../middleware/audit');
 const { idempotent } = require('../middleware/idempotent');
@@ -106,6 +107,16 @@ router.post('/me/membership/cancel-request', membershipController.requestCancel)
 // Points and the weekly leaderboard (everyone is on it unless they hide)
 router.get('/me/leaderboard', pointsController.board);
 router.put('/me/leaderboard', pointsController.setVisibility);
+
+// Events the admin starts: join, then one photo a day from Home; the results when it is over
+router.get('/me/events', eventController.mine);
+router.get('/me/events/:id', eventController.detail);
+router.get('/me/events/:id/feed', eventController.feed);
+router.post('/me/events/photos/:pid/report', eventController.reportPhoto);
+router.post('/me/events/photos/:pid/block', eventController.blockOwner);
+router.post('/me/events/:id/join', eventController.join);
+router.delete('/me/events/:id/join', eventController.leave);
+router.post('/me/events/:id/entry', eventController.addEntry);
 
 // Community: the communities the admin made for this member, their chats and missions (all opt-in)
 router.get('/me/community', communityController.mine);
@@ -288,6 +299,16 @@ router.get('/admin/stories', storyController.list);
 router.post('/admin/stories', storyController.add);
 router.post('/admin/stories/video', storyController.startUpload);
 router.delete('/admin/stories/:id', storyController.remove);
+router.get('/admin/events', eventController.list);
+router.post('/admin/events/image', eventController.startImageUpload);
+router.post('/admin/events', eventController.create);
+router.get('/admin/events/:id', eventController.adminDetail);
+router.put('/admin/events/:id', eventController.update);
+router.post('/admin/events/:id/end', eventController.end);
+router.post('/admin/events/:id/photos/:pid/keep', eventController.keepPhoto);
+router.delete('/admin/events/:id', eventController.remove);
+router.get('/admin/members/:id/events/:eid', eventController.memberEntries);
+router.delete('/admin/members/:id/events/:eid/entries/:day', eventController.removeEntry);
 router.get('/admin/foods', foodController.adminList);
 router.post('/admin/foods', foodController.create);
 router.put('/admin/foods/:id', foodController.update);

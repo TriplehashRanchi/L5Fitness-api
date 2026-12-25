@@ -327,6 +327,30 @@ function leaderboardWeek(memberId, { rank, count, name, points }) {
   });
 }
 
+// ── Events ────────────────────────────────────────────────────────────────────────────────────
+
+// Kind 'general': apps from before events do not know another one. Home shows the event.
+
+/** To a member: an event is on. */
+function eventStarted(memberId, { title, totalDays }) {
+  void tell(memberId, {
+    title: words('New event: {title}', { title }),
+    body: words("Join it from Home and add one photo a day. Days: {count}.", { count: totalDays }),
+    screen: 'home', kind: 'general', sender: fromGym('events'),
+  });
+}
+
+/** To someone who took part: it is over. `rank` is missing for a member who hides, or who did no day. */
+function eventEnded(memberId, { title, rank, days }) {
+  void tell(memberId, {
+    title: words('The event results are out'),
+    body: rank
+      ? words('You finished #{rank} in {title}. Days done: {count}.', { rank, title, count: days })
+      : words('See who did the most days in {title}.', { title }),
+    screen: 'home', kind: 'general', sender: fromGym('events'),
+  });
+}
+
 // ── Communities ───────────────────────────────────────────────────────────────────────────────
 
 /** To a member: staff invited them to a community. Opens the Chat tab, where Community lists it. */
@@ -358,6 +382,7 @@ function communityRequest(hostId, communityName, member) {
 }
 
 module.exports = {
+  eventStarted, eventEnded,
   communityInvited, communityApproved, communityRequest,
   words,
   callBooked, callGivenBack, callCancelled, liveCancelled, reminder, leaderboardWeek,

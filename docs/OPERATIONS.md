@@ -41,6 +41,7 @@ Apply database changes first (`npm run migrate`), then deploy the API, then the 
 |---|---|---|
 | Rules engine | every 30 minutes | opens and closes cases, works out each member's stage (`RULES_ENGINE=off` stops it) |
 | Reminders | every 10 minutes | calls and live sessions about an hour before they start |
+| Events | every 30 minutes | from 9 am, tells members a new event is on, and those who took part that the results are out (once each) |
 | Cleanup | every 6 hours | removes photos nobody used and retry keys older than a week |
 
 If the API ever runs as more than one copy, these run in each. They are safe to repeat (a case is never opened twice), but move them to one worker first.

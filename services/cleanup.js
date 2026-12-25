@@ -1,7 +1,7 @@
 /**
  * Tidies what nobody needs any more, so storage and the database do not fill up with leftovers:
  *   - photos that were never finished uploading (a day old), and photos nobody used (three days old: not on a
- *     meal and not in a prize claim). The file and its record both go.
+ *     meal, not in an event and not in a prize claim). The file and its record both go.
  *   - saved answers for safe retries (a week old)
  * Runs every six hours. A photo that cannot be removed from storage is left, and tried again next time.
  */
@@ -18,6 +18,7 @@ async function run() {
      where (u.status = 'pending' and u.created_at < now() - interval '1 day')
         or (u.status = 'ready' and u.created_at < now() - interval '3 days'
             and not exists (select 1 from meals m where m.upload_id = u.id)
+            and not exists (select 1 from event_entries n where n.upload_id = u.id)
             and not exists (select 1 from challenge_claims c where u.id in (c.body_before_id, c.body_after_id, c.scale_before_id, c.scale_after_id)))
      limit 500`
   );
