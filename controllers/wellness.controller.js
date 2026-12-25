@@ -10,6 +10,9 @@ const targetsModel = require('../models/targets.model');
 const storage = require('../services/storage');
 const { forget } = require('../middleware/require-auth');
 const { mealViews } = require('./fitness.controller');
+const diet = require('../models/diet.model');
+const coaching = require('../models/coaching.model');
+const aiPlanner = require('../services/ai-planner');
 const realtime = require('../services/realtime');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, dayToMs, DAY_MS } = require('./validate');
@@ -80,7 +83,8 @@ async function removeWater(req, res) {
 // ── Meals ─────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * POST /meals { mealType, note?, uploadId?, eatenAt, day }
+ * POST /meals { mealType, note?, uploadId?, items?, eatenAt, day, replacesItemId?, extra? }
+ * `replacesItemId`: an item of that day's plan this was eaten instead of (it is ticked too). `extra`: on top of the plan.
  * The photo is uploaded first with POST /uploads (signed link), then attached here by its id.
  */
 async function createMeal(req, res) {
@@ -123,10 +127,21 @@ async function createMeal(req, res) {
     uploadId = upload.id;
   }
 
+  let replacesItemId = null;
+  if (body.replacesItemId != null) {
+    // Only an item of the member's own plan, for the same day, and only when they may see the plan.
+    const item = isUuid(body.replacesItemId) ? await diet.findItem(body.replacesItemId) : null;
+    if (!item || item.memberId !== req.user.id || item.day !== day || !(await aiPlanner.planAccess(req.user.id, await coaching.status(req.user.id))).see)
+      throw new HttpError(404, 'ITEM_NOT_FOUND', 'That item was not found.');
+    replacesItemId = item.id;
+  }
+
   let meal;
   try {
-    meal = await meals.create({ userId: req.user.id, mealType: body.mealType, note: note || (items ? nutrition.summary(items) : null), uploadId, day, eatenAt, items, totals });
+    meal = await meals.create({ userId: req.user.id, mealType: body.mealType, note: note || (items ? nutrition.summary(items) : null), uploadId, day, eatenAt, items, totals, replacesItemId, isExtra: !replacesItemId && body.extra === true });
   } catch (err) {
+    if (err.code === '23505' && err.constraint === 'meals_replaces_item_idx')
+      throw new HttpError(409, 'ALREADY_REPLACED', 'You already logged what you ate instead of this. Remove it first to change it.');
     if (err.code === '23505') throw new HttpError(409, 'PHOTO_ALREADY_USED', 'That photo is already attached to a meal.');
     throw err;
   }

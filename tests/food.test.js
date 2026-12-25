@@ -170,6 +170,69 @@ test('suggestions from a photo only use library foods, are checked, and never ca
   await assert.rejects(invoke(fc.suggest, req('m1', { body: { uploadId: '00000000-0000-0000-0000-000000000000' } })), { code: 'AI_NOT_CONFIGURED' });
 });
 
+test('what was eaten, from words: library foods keep library numbers, others get a checked range', async () => {
+  const seen = [];
+  const client = { responses: { create: async (args) => {
+    seen.push(args);
+    return { output_text: JSON.stringify({ items: [
+      { slug: 'idli', portionId: 'each', name: 'x', unit: 'each', count: 2, kcal: [1, 2], protein: [1, 2] },
+      { slug: null, portionId: null, name: ' Pani  puri ', unit: 'plate', count: 1.3, kcal: [250, 180], protein: [4, 4] },
+      { slug: 'idli', portionId: 'bucket', name: 'Idli bucket', unit: 'plate', count: 1, kcal: [90000, 100], protein: [2, 3] },
+      { slug: null, portionId: null, name: 'Bad', unit: 'plate', count: 1, kcal: ['x', 1], protein: [2, 3] },
+    ] }) };
+  } } };
+  const items = await vision.analyze({ client, model: 'm', text: '2 idli and pani puri', library });
+  assert.deepEqual(items.map((i) => [i.foodId, i.name, i.unit, i.count]), [[by.idli.id, 'Idli', 'each', 2], [null, 'Pani puri', 'plate', 1.5], [null, 'Idli bucket', 'plate', 1]]);
+  assert.deepEqual(items[0].kcal, by.idli.portions.find((p) => p.id === 'each').kcal);
+  assert.deepEqual(items[1].kcal, [180, 250]);
+  assert.ok(items[1].protein[0] < items[1].protein[1], 'never one exact number');
+  assert.equal(items[2].kcal[1], 3000);
+  assert.equal(seen[0].input[0].content.length, 1, 'no picture when there is only text');
+  assert.match(seen[0].input[0].content[0].text, /2 idli and pani puri/);
+  delete process.env.OPENAI_API_KEY;
+  await assert.rejects(invoke(fc.analyze, req('m1', { body: { text: 'idli' } })), { code: 'AI_NOT_CONFIGURED' });
+});
+
+test('eating something else ticks the planned item, for fewer points; taking it back opens it again', async () => {
+  const dietModel = require('../models/diet.model');
+  const plan = (memberId, mealSlot = 'lunch', day = today) => dietModel.createItem({ memberId, day, mealSlot, title: 'Rice', details: null, calories: 400, createdBy: 'd1' });
+  const item = await plan('m1');
+  const theirs = await plan('m2');
+  const other = await plan('m1', 'dinner', new Date(Date.now() + 86_400_000).toISOString().slice(0, 10));
+  const save = (body) => invoke(wellness.createMeal, req('m1', { body: { mealType: 'lunch', eatenAt: new Date().toISOString(), ...body } }));
+  const custom = { name: 'Pani puri', unit: 'plate', count: 2, kcal: [180, 250], protein: [3, 5] };
+  const done = async () => (await dietModel.itemsForDay('m1', today)).find((i) => i.id === item).done;
+
+  await assert.rejects(save({ note: 'x', replacesItemId: theirs }), { code: 'ITEM_NOT_FOUND' });
+  await assert.rejects(save({ note: 'x', replacesItemId: other }), { code: 'ITEM_NOT_FOUND' });
+  await assert.rejects(save({ items: [{ ...custom, kcal: [0, 99999] }] }), { code: 'INVALID_FOOD' });
+  await assert.rejects(save({ items: [{ ...custom, unit: 'bucket' }] }), { code: 'INVALID_PORTION' });
+  await assert.rejects(save({ items: [{ ...custom, count: 0.3 }] }), { code: 'INVALID_COUNT' });
+
+  const swap = (await save({ items: [custom], replacesItemId: item, extra: true })).data.meal;
+  assert.deepEqual([swap.kcalMin, swap.kcalMax, swap.replacesItemId, swap.isExtra, swap.note], [360, 500, item, false, 'Pani puri ×2']);
+  assert.equal(await done(), true);
+  assert.equal(await dietModel.swappedForDay('m1', today), 1);
+  await assert.rejects(save({ note: 'again', replacesItemId: item }), { code: 'ALREADY_REPLACED' });
+
+  // Names in another language: a food outside the library keeps the name it was saved with.
+  const list = (await invoke(wellness.listMeals, { ...req('m1'), headers: { 'accept-language': 'ta' } })).data.meals;
+  assert.equal(list.find((m) => m.id === swap.id).items[0].name, 'Pani puri');
+
+  await invoke(wellness.removeMeal, req('m1', { params: { id: swap.id } }));
+  assert.equal(await done(), false);
+
+  // Unticking from another screen keeps the meal in the log, no longer tied to the plan.
+  const again = (await save({ note: 'Biryani', replacesItemId: item })).data.meal;
+  await dietModel.setDone(item, 'm1', false);
+  const kept = (await invoke(wellness.listMeals, req('m1'))).data.meals.find((m) => m.id === again.id);
+  assert.equal(kept.replacesItemId, null);
+  assert.equal(await dietModel.swappedForDay('m1', today), 0);
+
+  const extra = (await save({ items: [custom], extra: true })).data.meal;
+  assert.equal(extra.isExtra, true);
+});
+
 test('language, time zone, fasting and night shifts are kept, optional, and reach the dietitian', async () => {
   assert.deepEqual((await invoke(fc.myLanguage, req('m1'))).data, { language: null, timeZone: null });
   await assert.rejects(invoke(fc.setLanguage, req('m1', { body: { language: 'fr' } })), { code: 'INVALID_VALUE' });

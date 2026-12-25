@@ -50,7 +50,7 @@ const weekOf = (day) => {
 async function dayFacts(memberId, day) {
   const care = await coaching.status(memberId);
   const { see } = await aiPlanner.planAccess(memberId, care);
-  const [goal, steps, waterDay, items, training, checkin, days] = await Promise.all([
+  const [goal, steps, waterDay, items, training, checkin, days, swapped] = await Promise.all([
     targets.effective(memberId),
     activity.stepsForDay(memberId, day),
     water.summaryForDay(memberId, day),
@@ -58,11 +58,13 @@ async function dayFacts(memberId, day) {
     see ? coaching.trainingFor(memberId, day) : null,
     db.query('select 1 from daily_checkins where member_id = $1 and local_day = $2', [memberId, day]),
     badges.actionDays(memberId, day),
+    see ? diet.swappedForDay(memberId, day) : 0,
   ]);
   const trainingDone = training ? await activity.planDone(memberId, training.title, day) : false;
   return {
     dietTotal: items.length,
     dietDone: items.filter((i) => i.done).length,
+    dietSwapped: swapped,
     training: !!training,
     trainingDone,
     waterMl: waterDay.totalMl,

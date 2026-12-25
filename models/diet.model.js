@@ -50,8 +50,18 @@ async function setDone(itemId, memberId, done) {
     );
   } else {
     await db.query('delete from diet_completions where item_id = $1 and member_id = $2', [itemId, memberId]);
+    // Something else was eaten in its place: that stays in the log as an ordinary meal, no longer tied to the plan.
+    await db.query('update meals set replaces_item_id = null where replaces_item_id = $1 and user_id = $2', [itemId, memberId]);
   }
   return true;
+}
+
+/** Of one day's ticked items, how many were done by eating something else in their place. */
+async function swappedForDay(memberId, day) {
+  const { rows } = await db.query(
+    `select count(*)::int n from meals m join diet_items i on i.id = m.replaces_item_id join diet_completions c on c.item_id = i.id
+     where i.member_id = $1 and i.plan_day = $2`, [memberId, day]);
+  return rows[0].n;
 }
 
 async function countForDay(memberId, day) {
@@ -100,4 +110,4 @@ async function adherence(memberId) {
   return rows[0];
 }
 
-module.exports = { itemsForDay, itemsForRange, weekSummary, setDone, countForDay, createItem, copyDay, findItem, removeItem, adherence };
+module.exports = { itemsForDay, itemsForRange, weekSummary, setDone, swappedForDay, countForDay, createItem, copyDay, findItem, removeItem, adherence };

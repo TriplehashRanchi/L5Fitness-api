@@ -184,7 +184,7 @@ async function withPhotoUrl({ photoKey, ...meal }) {
  * ("Idli ×3, Sambar ×1"). A note the member typed stays as typed. What is saved does not change.
  */
 async function inLanguage(meals, lang) {
-  const ids = [...new Set(meals.flatMap((m) => (m.items ?? []).map((i) => i.foodId)))];
+  const ids = [...new Set(meals.flatMap((m) => (m.items ?? []).map((i) => i.foodId)).filter(Boolean))];
   if (lang === 'en' || !ids.length) return meals;
   const names = await foods.namesFor(ids);
   return meals.map((m) => {

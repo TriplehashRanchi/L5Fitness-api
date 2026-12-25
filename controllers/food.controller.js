@@ -20,7 +20,8 @@ const LANGUAGES = ['en', 'ml', 'ta', 'kn', 'te'];
 const CATEGORIES = ['rice', 'tiffin', 'bread', 'curry', 'side', 'fish', 'meat', 'egg', 'dairy', 'snack', 'sweet', 'drink', 'fruit', 'other'];
 const REGIONS = ['kerala', 'tamil_nadu', 'karnataka', 'andhra_telangana', 'pan_south', 'general'];
 const DIETS = ['vegan', 'veg', 'egg', 'non_veg'];
-const UNITS = ['katori', 'piece', 'cup', 'glass', 'plate', 'handful', 'ball', 'spoons2', 'each'];
+const { UNITS } = nutrition;
+const MAX_TEXT = 200;
 
 /** GET /foods → every active food, for the phone to keep and search */
 async function list(req, res) {
@@ -46,6 +47,36 @@ async function suggest(req, res) {
   } catch (err) {
     console.error('[meal-vision] could not suggest:', err.message);
     throw new HttpError(502, 'AI_FAILED', 'Could not read the photo just now. You can pick your foods from the list.');
+  }
+}
+
+/**
+ * POST /meals/analyze { uploadId } or { text } → what was eaten, from a photo or from the member's own words, for them
+ * to check. Foods in the library carry the library's numbers; for any other food the AI estimates a range. Nothing
+ * is saved here.
+ */
+async function analyze(req, res) {
+  if (!coach.enabled()) throw new HttpError(503, 'AI_NOT_CONFIGURED', 'Calories cannot be worked out just now. You can still save what you ate.');
+  const text = typeof req.body?.text === 'string' ? req.body.text.replace(/\s+/g, ' ').trim() : '';
+  if (text.length > MAX_TEXT) throw new HttpError(400, 'NOTE_TOO_LONG', 'Keep the note under 200 characters.');
+  let upload = null;
+  if (req.body?.uploadId != null) {
+    upload = isUuid(req.body.uploadId) ? await uploads.findForUser(req.body.uploadId, req.user.id) : null;
+    if (!upload || upload.status !== 'ready') throw new HttpError(404, 'UPLOAD_NOT_FOUND', 'The photo was not found. Upload it again.');
+  }
+  if (!upload && !text) throw new HttpError(400, 'EMPTY_MEAL', 'Add a photo, a note or some foods to save a meal.');
+  const wait = coach.waitMinutes(req.user.id);
+  if (wait != null) throw new HttpError(429, 'AI_LIMIT', `You have asked a lot for now. You can try again in about ${wait} minute${wait === 1 ? '' : 's'}.`);
+  coach.countQuestion(req.user.id);
+  try {
+    const items = await vision.analyze({
+      client: coach.getClient(), model: coach.MODEL, library: await foods.list(), language: fromRequest(req), userId: req.user.id,
+      text: text || null, imageUrl: upload ? await storage.signDownload(upload.key) : null,
+    });
+    res.json({ items });
+  } catch (err) {
+    console.error('[meal-vision] could not analyze:', err.message);
+    throw new HttpError(502, 'AI_FAILED', 'Calories cannot be worked out just now. You can still save what you ate.');
   }
 }
 
@@ -125,4 +156,4 @@ async function update(req, res) {
   return save(req, res, req.params.id);
 }
 
-module.exports = { list, suggest, myLanguage, setLanguage, adminList, create, update, LANGUAGES };
+module.exports = { list, suggest, analyze, myLanguage, setLanguage, adminList, create, update, LANGUAGES };

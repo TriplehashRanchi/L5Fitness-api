@@ -42,14 +42,52 @@ function estimateItem(food, item) {
   };
 }
 
+/** The household measures a food can be counted in. */
+const UNITS = ['katori', 'piece', 'cup', 'glass', 'plate', 'handful', 'ball', 'spoons2', 'each'];
+const MAX_KCAL = 3000;
+const MAX_PROTEIN = 200;
+
+/** A low and a high number within 0 to `max`, low one first; null when it is not a pair of numbers. */
+function readRange(value, max) {
+  if (!Array.isArray(value) || value.length !== 2 || !value.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max)) return null;
+  return value[0] <= value[1] ? value : [value[1], value[0]];
+}
+
+/**
+ * The range for a food that is not in the library: { name, unit, count, kcal: [low, high], protein: [low, high] },
+ * the numbers being for ONE unit. The AI estimated them and the member checked them (POST /meals/analyze).
+ */
+function estimateCustom(item) {
+  const name = typeof item.name === 'string' ? item.name.replace(/\s+/g, ' ').trim() : '';
+  const kcal = readRange(item.kcal, MAX_KCAL);
+  const protein = readRange(item.protein, MAX_PROTEIN);
+  if (!name || name.length > 60 || !kcal || !protein) return { error: 'FOOD' };
+  if (!UNITS.includes(item.unit)) return { error: 'PORTION' };
+  const count = item.count;
+  if (typeof count !== 'number' || !Number.isFinite(count) || count < 0.5 || count > 10 || Math.round(count * 2) !== count * 2) return { error: 'COUNT' };
+  return {
+    foodId: null,
+    name,
+    unit: item.unit,
+    count,
+    estimated: true,
+    kcalMin: round5(kcal[0] * count),
+    kcalMax: round5(kcal[1] * count),
+    proteinMin: round1(protein[0] * count),
+    proteinMax: round1(protein[1] * count),
+  };
+}
+
 /** The total range for a list of items, from the foods in `libraryById`. Returns { items, totals } or { error }. */
 function estimateMeal(libraryById, wanted) {
   if (!Array.isArray(wanted) || wanted.length < 1 || wanted.length > MAX_ITEMS) return { error: 'ITEMS' };
   const items = [];
   for (const w of wanted) {
-    const food = libraryById.get(w?.foodId);
-    if (!food) return { error: 'FOOD' };
-    const done = estimateItem(food, w);
+    // No food id: a food outside the library, with its own numbers.
+    const custom = w && w.foodId == null && w.name != null;
+    const food = custom ? null : libraryById.get(w?.foodId);
+    if (!custom && !food) return { error: 'FOOD' };
+    const done = custom ? estimateCustom(w) : estimateItem(food, w);
     if (done.error) return done;
     items.push(done);
   }
@@ -67,4 +105,4 @@ function estimateMeal(libraryById, wanted) {
 /** "Idli x3, Sambar x1" for the meal's note when the member wrote none. */
 const summary = (items) => items.map((i) => `${i.name} ×${i.count}`).join(', ').slice(0, 200);
 
-module.exports = { OIL, COCONUT, MAX_ITEMS, estimateItem, estimateMeal, summary };
+module.exports = { OIL, COCONUT, MAX_ITEMS, UNITS, MAX_KCAL, MAX_PROTEIN, estimateItem, estimateMeal, summary };

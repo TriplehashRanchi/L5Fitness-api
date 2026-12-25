@@ -338,6 +338,7 @@ router.delete('/water/:id', wellness.removeWater);
 // The food library (kept on the phone), meal suggestions from a photo, and the member's language
 router.get('/foods', foodController.list);
 router.post('/meals/suggest', foodController.suggest);
+router.post('/meals/analyze', foodController.analyze);
 router.get('/me/language', foodController.myLanguage);
 router.put('/me/language', foodController.setLanguage);
 router.post('/meals', idempotent, wellness.createMeal);

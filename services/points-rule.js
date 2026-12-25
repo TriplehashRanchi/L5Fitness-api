@@ -9,6 +9,7 @@
 
 const POINTS = {
   tick: 10,        // each planned meal or workout ticked done (as on the Daily quest)
+  swap: 5,         // a planned meal swapped for something else, and honestly logged (instead of the 10)
   planDone: 50,    // every planned meal and workout ticked (as on the Daily quest)
   water: 20,       // the day's water target reached (part of it for part of the water)
   steps: 20,       // the day's step target reached (part of it for part of the steps)
@@ -27,6 +28,7 @@ const part = (value, goal) => (goal > 0 ? Math.min(1, Math.max(0, (value ?? 0) /
  * @param {object} d
  * @param {number} d.dietTotal   planned diet items that day
  * @param {number} d.dietDone    of those, ticked done
+ * @param {number} [d.dietSwapped] of those done, how many were something else eaten instead
  * @param {boolean} d.training   a workout was planned that day
  * @param {boolean} d.trainingDone the planned workout was ticked done
  * @param {number} d.waterMl, d.waterGoalMl
@@ -38,8 +40,9 @@ const part = (value, goal) => (goal > 0 ? Math.min(1, Math.max(0, (value ?? 0) /
 function score(d) {
   const total = (d.dietTotal || 0) + (d.training ? 1 : 0);
   const ticked = Math.min(d.dietDone || 0, d.dietTotal || 0) + (d.training && d.trainingDone ? 1 : 0);
+  const swapped = Math.min(d.dietSwapped || 0, d.dietDone || 0, d.dietTotal || 0);
   const detail = {
-    plan: ticked * POINTS.tick,
+    plan: ticked * POINTS.tick - swapped * (POINTS.tick - POINTS.swap),
     bonus: total > 0 && ticked >= total ? POINTS.planDone : 0,
     water: Math.round(POINTS.water * part(d.waterMl, d.waterGoalMl)),
     steps: Math.round(POINTS.steps * part(d.steps, d.stepGoal)),

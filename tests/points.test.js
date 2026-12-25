@@ -22,6 +22,12 @@ test('ticks earn 10 each, like the Daily quest, and the bonus needs every one', 
   assert.equal(score(day({ dietTotal: 0 })).detail.bonus, 0);
 });
 
+test('a meal swapped for something else earns 5 instead of 10, and the day can still be finished', () => {
+  assert.equal(score(day({ dietDone: 1, dietSwapped: 1 })).points, 5);
+  assert.equal(score(day({ dietDone: 4, dietSwapped: 1 })).points, 35 + 50);
+  assert.equal(score(day({ dietDone: 0, dietSwapped: 2 })).points, 0);
+});
+
 test('water and steps are measured against the member\'s own targets', () => {
   assert.equal(score(day({ waterMl: 1250 })).detail.water, 10);
   assert.equal(score(day({ waterMl: 9000 })).detail.water, 20);
