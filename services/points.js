@@ -13,7 +13,7 @@
 const db = require('./db');
 const env = require('../config/env');
 const rule = require('./points-rule');
-const badges = require('./badges');
+const streak = require('./streak');
 const aiPlanner = require('./ai-planner');
 const notifyMember = require('./notify-member');
 const coaching = require('../models/coaching.model');
@@ -57,7 +57,7 @@ async function dayFacts(memberId, day) {
     see ? diet.itemsForDay(memberId, day) : [],
     see ? coaching.trainingFor(memberId, day) : null,
     db.query('select 1 from daily_checkins where member_id = $1 and local_day = $2', [memberId, day]),
-    badges.actionDays(memberId, day),
+    streak.daysDone(memberId, day),
     see ? diet.swappedForDay(memberId, day) : 0,
   ]);
   const trainingDone = training ? await activity.planDone(memberId, training.title, day) : false;
@@ -72,8 +72,8 @@ async function dayFacts(memberId, day) {
     steps,
     stepGoal: goal.steps,
     checkedIn: checkin.rowCount > 0,
-    // The streak counts only when something was done on this very day.
-    streak: days[0] === day ? badges.streakOf(days, day) : 0,
+    // The streak counts only when something was finished on this very day.
+    streak: days[0]?.day === day ? streak.streakOf(days, day) : 0,
   };
 }
 
@@ -238,6 +238,21 @@ async function boardFor(memberId, { scope, cohortId, week = 'this' } = {}) {
   };
 }
 
+/**
+ * What stands at the top of Home: the streak (services/streak.js; a day not done yet does not end it), and XP,
+ * which is every point the member has ever earned. Only they see these.
+ */
+async function scoreFor(memberId) {
+  const { day: today } = await gymNow();
+  await refresh(memberId, today, today);
+  await refresh(memberId, addDays(today, -1), today);
+  const [days, { rows }] = await Promise.all([
+    streak.daysDone(memberId, today),
+    db.query('select coalesce(sum(points), 0)::int as xp from member_points where member_id = $1', [memberId]),
+  ]);
+  return { streak: streak.streakOf(days, today), xp: rows[0].xp };
+}
+
 /** Hides the member from every board, or shows them again. */
 async function setHidden(memberId, hidden) {
   await db.query('update members set leaderboard_hidden = $2 where user_id = $1', [memberId, hidden]);
@@ -299,4 +314,4 @@ function start() {
   timer.unref();
 }
 
-module.exports = { refresh, refreshActive, standings, boardFor, setHidden, announce, run, start, weekOf, shape };
+module.exports = { refresh, refreshActive, standings, boardFor, scoreFor, setHidden, announce, run, start, weekOf, shape };

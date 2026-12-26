@@ -82,26 +82,6 @@ const doneOn = async (id, day) => (await db.query('select count(*)::int as n fro
 /** What other members may see someone as: the name they chose for the community, or their first name. */
 const PUBLIC_NAME = `coalesce(cp.display_name, nullif(split_part(trim(m.name), ' ', 1), ''))`;
 
-/**
- * Everyone's photos in an event as one member sees them, newest first: without members who hide from leaderboards,
- * members they blocked and photos they reported. `before` is the last photo of the page before. `count` is how many
- * days that member had done with it. A photo is known by its upload: no member ids leave the server.
- */
-async function feed(id, viewerId, { before = null, limit }) {
-  const { rows } = await db.query(
-    `select n.upload_id as id, n.day::text as day, n.created_at as "createdAt", u.object_key as key, n.member_id = $2 as mine,
-       ${PUBLIC_NAME} as name, m.image,
-       (select count(*)::int from event_entries x where x.event_id = n.event_id and x.member_id = n.member_id and x.day <= n.day) as count
-     from event_entries n join uploads u on u.id = n.upload_id join members m on m.user_id = n.member_id
-     left join community_profiles cp on cp.member_id = n.member_id
-     where n.event_id = $1 and not m.disabled and (n.member_id = $2 or not m.leaderboard_hidden)
-       and not exists (select 1 from member_blocks b where b.blocker_id = $2 and b.blocked_id = n.member_id)
-       and not exists (select 1 from event_photo_reports r where r.reporter_id = $2 and r.upload_id = n.upload_id)
-       and ($3::uuid is null or (n.created_at, n.upload_id) < (select l.created_at, l.upload_id from event_entries l where l.upload_id = $3))
-     order by n.created_at desc, n.upload_id desc limit $4`, [id, viewerId, before, limit + 1]);
-  return { rows: rows.slice(0, limit), hasMore: rows.length > limit };
-}
-
 /** Whose photo it is, when it is someone else's in an event this member is in. */
 async function ownerOf(uploadId, viewerId) {
   const { rows } = await db.query(
@@ -165,4 +145,4 @@ async function audience() {
   return rows.map((r) => r.id);
 }
 
-module.exports = { all, find, create, update, close, remove, usesImage, forMember, isIn, join, leave, addEntry, entries, doneOn, feed, ownerOf, report, block, openReports, keepPhoto, people, claimStarted, claimEnded, audience };
+module.exports = { all, find, create, update, close, remove, usesImage, forMember, isIn, join, leave, addEntry, entries, doneOn, ownerOf, report, block, openReports, keepPhoto, people, claimStarted, claimEnded, audience };

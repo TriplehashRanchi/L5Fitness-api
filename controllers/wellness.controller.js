@@ -13,6 +13,7 @@ const { mealViews } = require('./fitness.controller');
 const diet = require('../models/diet.model');
 const coaching = require('../models/coaching.model');
 const aiPlanner = require('../services/ai-planner');
+const mealAnalysis = require('../services/meal-analysis');
 const realtime = require('../services/realtime');
 const { HttpError } = require('../middleware/errors');
 const { isUuid, readDay, readToday, readInt, dayToMs, DAY_MS } = require('./validate');
@@ -145,6 +146,10 @@ async function createMeal(req, res) {
     if (err.code === '23505') throw new HttpError(409, 'PHOTO_ALREADY_USED', 'That photo is already attached to a meal.');
     throw err;
   }
+  // Foods the photo showed that the food list does not have: their calories are added in the background, and so
+  // are the calories of a meal saved with only a photo or a note.
+  const unlisted = (Array.isArray(body.unlisted) ? body.unlisted : []).filter((f) => typeof f === 'string' && f.trim()).map((f) => f.trim().slice(0, 60)).slice(0, 5);
+  void mealAnalysis.mealSaved({ id: meal.id, userId: req.user.id, kcalMin: meal.kcalMin }, uploadId ? unlisted : []);
   const { photoKey, uploadId: _unused, ...rest } = meal; // eslint-disable-line no-unused-vars
   const [shown] = await mealViews([{ ...rest, photoKey }], req);
   res.status(201).json({ meal: shown });

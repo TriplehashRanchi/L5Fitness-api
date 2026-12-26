@@ -169,9 +169,10 @@ test('taking back the consent removes someone from every community and leaderboa
 test('milestones celebrate actions: first step, streaks, steps, a mission; each earned once', async () => {
   const empty = (await invoke(cc.milestones, as('m2'))).data;
   assert.deepEqual(empty.fresh, []);
-  assert.equal(empty.streak, 0);
+  assert.equal(empty.streak, 1, 'the 12,000 steps they walked yesterday');
 
-  for (let i = 0; i < 8; i += 1) await query("insert into water_logs (user_id, amount_ml, local_day) values ('m1', 500, $1)", [addDays(today, -i)]);
+  // A day counts when something was finished: here the whole water target.
+  for (let i = 0; i < 8; i += 1) await query("insert into water_logs (user_id, amount_ml, local_day) values ('m1', 2000, $1), ('m1', 2000, $1)", [addDays(today, -i)]);
   await query("insert into step_logs (user_id, local_day, steps) values ('m1', $1, 50000), ('m1', $2, 50000)", [addDays(today, -20), addDays(today, -21)]);
   const first = (await invoke(cc.milestones, as('m1'))).data;
   assert.equal(first.streak, 8);
@@ -293,7 +294,7 @@ test('families share nothing by default; each person chooses; only a summary can
   assert.equal(joined.people.length, 2);
 
   // By default nobody's progress is shown; only the person themselves sees their own.
-  await query("insert into water_logs (user_id, amount_ml, local_day) values ('m2', 500, $1)", [today]);
+  await query("insert into water_logs (user_id, amount_ml, local_day) values ('m2', 2000, $1), ('m2', 2000, $1)", [today]);
   let owner = (await invoke(fc.mine, today1('m1'))).data.family;
   assert.equal(owner.people.find((p) => p.name === 'Biju').summary, null);
   assert.equal(owner.people.find((p) => p.you).summary.streak >= 0, true);
@@ -303,7 +304,7 @@ test('families share nothing by default; each person chooses; only a summary can
   owner = (await invoke(fc.mine, today1('m1'))).data.family;
   const biju = owner.people.find((p) => p.name === 'Biju');
   assert.deepEqual(Object.keys(biju.summary).sort(), ['agreed', 'streak']);
-  assert.equal(biju.summary.streak, 1);
+  assert.equal(biju.summary.streak, 2, 'yesterday their steps, today their water');
   const text = JSON.stringify(owner);
   assert.equal(/weight|kg|medical|photo|@/i.test(text.replace(/"name"/g, '')), false, 'no weight, health, photo or email in the family view');
 

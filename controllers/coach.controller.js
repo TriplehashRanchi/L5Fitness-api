@@ -10,6 +10,7 @@ const { requireClient } = require('./diet.controller');
 const { mealViews } = require('./fitness.controller');
 const notifyMember = require('../services/notify-member');
 const aiPlanner = require('../services/ai-planner');
+const calories = require('../services/calories');
 const { HttpError } = require('../middleware/errors');
 const { readDay, readInt, addDays, dayToMs, DAY_MS } = require('./validate');
 
@@ -77,7 +78,8 @@ async function myDay(req, res) {
   const care = await coaching.status(userId);
   const access = await aiPlanner.planAccess(userId, care);
   const accepted = access.see;
-  const [goal, steps, waterSummary, mealRows, items, workouts, training] = await Promise.all([
+  const [energy, goal, steps, waterSummary, mealRows, items, workouts, training] = await Promise.all([
+    calories.forDay(userId, day),
     targets.effective(userId),
     activity.stepsForDay(userId, day),
     water.summaryForDay(userId, day),
@@ -103,6 +105,8 @@ async function myDay(req, res) {
     coaching: { ...care, aiPlans: access.ai },
     targets: goal,
     percent,
+    // Eaten against the day's calories; null until the tracker is on (services/calories.js).
+    calories: energy,
     training: training ? { ...training, done: trainingDone } : null,
     diet: { total: items.length, done: dietDone, items },
     water: { totalMl: waterSummary.totalMl, goalMl: goal.waterMl },
@@ -140,7 +144,8 @@ async function saveTargets(req, res) {
 async function clientDay(req, res) {
   const { id } = await requireClient(req);
   const day = readDay(req.query.day, 'day');
-  const [goal, steps, waterSummary, mealRows, items, workouts, training] = await Promise.all([
+  const [energy, goal, steps, waterSummary, mealRows, items, workouts, training] = await Promise.all([
+    calories.forDay(id, day),
     targets.effective(id),
     activity.stepsForDay(id, day),
     water.summaryForDay(id, day),
@@ -152,6 +157,7 @@ async function clientDay(req, res) {
   res.json({
     day,
     targets: goal,
+    calories: energy,
     steps: { value: steps, goal: goal.steps },
     water: { totalMl: waterSummary.totalMl, goalMl: goal.waterMl },
     meals: await mealViews(mealRows, req),
@@ -169,4 +175,19 @@ async function clientWeek(req, res) {
   res.json({ weekStart, targets: goal, days });
 }
 
-module.exports = { saveSteps, myStepHistory, myActivity, myDay, myTargets, getTargets, saveTargets, clientDay, clientWeek };
+const calorieDays = async (id, req) => {
+  const to = readDay(req.query.to, 'to');
+  const days = req.query.days === undefined ? 7 : readInt(Number(req.query.days), 'days', 2, 31);
+  return { to, days: (await calories.range(id, to, days)) ?? [] };
+};
+
+/** GET /me/calories?to=YYYY-MM-DD&days=7: eaten against the day's calories, oldest day first. */
+const myCalories = async (req, res) => res.json(await calorieDays(req.user.id, req));
+
+/** GET /dietitian/clients/:id/calories?to=YYYY-MM-DD&days=14: the same for one client. */
+async function clientCalories(req, res) {
+  const { id } = await requireClient(req);
+  res.json(await calorieDays(id, req));
+}
+
+module.exports = { myCalories, clientCalories, saveSteps, myStepHistory, myActivity, myDay, myTargets, getTargets, saveTargets, clientDay, clientWeek };

@@ -154,6 +154,8 @@ async function describe(user, day, language = 'en') {
     goal.weeklyWorkouts ? `${goal.weeklyWorkouts} workouts a week` : null,
   ].filter(Boolean);
   if (daily.length) lines.push(`Daily targets: ${daily.join(', ')}`);
+  const energy = await require('../services/calories').forDay(user.id, day);
+  if (energy?.target) lines.push(`Calories today: about ${energy.eaten} eaten of ${energy.target} kcal${energy.unknown ? ` (${energy.unknown} logged without calories)` : ''}${energy.lighter ? `. Today is a lighter day (usually ${energy.base}) because yesterday was about ${energy.yesterday.eaten} kcal; be kind about it, never blame, and never suggest going lower or skipping a meal` : ''}`);
   lines.push(`So far today: ${drunk.totalMl} ml water${steps == null ? '' : `, ${steps} steps`}`);
   // How they feel, from their own daily check-in (scales 1-5): fit advice and plan changes to it.
   const feel = (c) => [c.sleepHours != null ? `slept ${c.sleepHours} h` : null, c.sleepQuality ? `sleep quality ${c.sleepQuality}/5` : null,

@@ -137,6 +137,16 @@ function aiPlanReady(memberId, summary, kind = 'day') {
   });
 }
 
+/** To a member, in the morning: today's plan is lighter because yesterday went over (services/calories.js). */
+function lighterDay(memberId, { over, kcal }) {
+  void planNudge(memberId, 'lighter-day', {
+    title: words('Today is a lighter day'),
+    body: words('Yesterday was about {over} kcal over. Today’s meals add up to {kcal} kcal, and your workout is ready too.', { over, kcal }),
+    screen: 'home', kind: 'plan',
+    sender: { id: 'l5-coach', role: 'admin', name: 'L5 Coach' },
+  });
+}
+
 /** The dietitian saved an exercise plan for a day. */
 function trainingUpdated(memberId, dietitian, title) {
   void planNudge(memberId, 'training', {
@@ -388,4 +398,4 @@ module.exports = {
   callBooked, callGivenBack, callCancelled, liveCancelled, reminder, leaderboardWeek,
   cancelRequested,
   casesOpened, checkIn,
-  pauseStarted, restartRequested, pausedByStaff, resumed, assigned, aiPlanReady, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };
+  pauseStarted, restartRequested, pausedByStaff, resumed, assigned, aiPlanReady, lighterDay, dietUpdated, trainingUpdated, targetsUpdated, clientsAssigned, chatFromDietitian, chatFromMember, chatFromAdmin };

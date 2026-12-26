@@ -57,6 +57,7 @@ router.use(requireAuth);
 // Targets, settings and account deletion.
 router.get('/me/targets', coach.myTargets);
 router.get('/me/day', coach.myDay);
+router.get('/me/calories', coach.myCalories);
 router.get('/me/settings', wellness.getSettings);
 router.put('/me/settings', wellness.updateSettings);
 router.delete('/me', wellness.deleteAccountData);
@@ -106,6 +107,8 @@ router.post('/me/membership/cancel-request', membershipController.requestCancel)
 
 // Points and the weekly leaderboard (everyone is on it unless they hide)
 router.get('/me/leaderboard', pointsController.board);
+router.get('/me/score', pointsController.score);
+router.get('/me/streak', pointsController.streakPage);
 router.put('/me/leaderboard', pointsController.setVisibility);
 
 // Events the admin starts: join, then one photo a day from Home; the results when it is over
@@ -259,6 +262,7 @@ router.get('/dietitian/clients/:id/targets', coach.getTargets);
 router.put('/dietitian/clients/:id/targets', coach.saveTargets);
 router.get('/dietitian/clients/:id/day', coach.clientDay);
 router.get('/dietitian/clients/:id/week', coach.clientWeek);
+router.get('/dietitian/clients/:id/calories', coach.clientCalories);
 router.get('/dietitian/clients/:id/weekly', progressController.clientWeek);
 router.put('/dietitian/clients/:id/weekly/actions', progressController.setActions);
 router.put('/dietitian/clients/:id/weekly/review', progressController.saveReview);

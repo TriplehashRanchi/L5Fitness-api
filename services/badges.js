@@ -4,14 +4,15 @@
  */
 const db = require('./db');
 const progress = require('./progress');
+const streak = require('./streak');
 const community = require('../models/community.model');
 const { addDays } = require('../controllers/validate');
 
 /** Every badge: its code, name, what earns it, and (for ones that count up) the number to reach. */
 const CATALOG = [
   { code: 'first_step', title: 'First step', how: 'Log anything for the first time', icon: 'sparkles' },
-  { code: 'streak_7', title: 'One week strong', how: 'Do something towards your plan 7 days in a row', icon: 'flame', goal: 7, stat: 'streak' },
-  { code: 'streak_30', title: 'A month of habit', how: 'Do something towards your plan 30 days in a row', icon: 'flame', goal: 30, stat: 'streak' },
+  { code: 'streak_7', title: 'One week strong', how: 'Finish at least one thing every day, 7 days in a row', icon: 'flame', goal: 7, stat: 'streak' },
+  { code: 'streak_30', title: 'A month of habit', how: 'Finish at least one thing every day, 30 days in a row', icon: 'flame', goal: 30, stat: 'streak' },
   { code: 'perfect_week', title: 'Perfect week', how: 'Finish every action you agreed for a week', icon: 'checkmark.seal' },
   { code: 'checkins_10', title: 'Checking in', how: 'Do 10 daily check-ins', icon: 'heart.text.square', goal: 10, stat: 'checkins' },
   { code: 'workouts_10', title: 'Ten sessions', how: 'Train on 10 different days', icon: 'figure.strengthtraining.traditional', goal: 10, stat: 'workoutDays' },
@@ -41,21 +42,10 @@ async function actionDays(memberId, today) {
   return rows.map((r) => r.day);
 }
 
-/** Days in a row, counting back from today (or from yesterday, when today has not been done yet). */
-function streakOf(days, today) {
-  const have = new Set(days);
-  let day = have.has(today) ? today : addDays(today, -1);
-  let n = 0;
-  while (have.has(day)) {
-    n += 1;
-    day = addDays(day, -1);
-  }
-  return n;
-}
-
 async function facts(memberId, today) {
-  const [days, totals, start, mission] = await Promise.all([
+  const [days, finished, totals, start, mission] = await Promise.all([
     actionDays(memberId, today),
+    streak.daysDone(memberId, today),
     db.query(
       `select (select count(*)::int from daily_checkins where member_id = $1) as checkins,
               (select count(distinct local_day)::int from workout_logs where user_id = $1) as "workoutDays",
@@ -83,7 +73,7 @@ async function facts(memberId, today) {
   }
   const t = totals.rows[0];
   const programmeDay = start ? Math.max(0, Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1) : 0;
-  return { days, streak: streakOf(days, today), checkins: t.checkins, workoutDays: t.workoutDays, mealDays: t.mealDays, steps: t.steps, programmeDay, perfectWeek, mission };
+  return { days, streak: streak.streakOf(finished, today), checkins: t.checkins, workoutDays: t.workoutDays, mealDays: t.mealDays, steps: t.steps, programmeDay, perfectWeek, mission };
 }
 
 function earnedFrom(f) {
@@ -133,4 +123,4 @@ async function milestones(memberId, today) {
   };
 }
 
-module.exports = { CATALOG, BY_CODE, milestones, streakOf, actionDays };
+module.exports = { CATALOG, BY_CODE, milestones };

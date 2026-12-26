@@ -34,7 +34,7 @@ const part = (value, goal) => (goal > 0 ? Math.min(1, Math.max(0, (value ?? 0) /
  * @param {number} d.waterMl, d.waterGoalMl
  * @param {number|null} d.steps, d.stepGoal
  * @param {boolean} d.checkedIn
- * @param {number} d.streak      days in a row that end on this day (0 when nothing was done this day)
+ * @param {number} d.streak      days in a row that end on this day (0 when nothing was finished this day)
  * @returns {{ points: number, detail: { plan: number, bonus: number, water: number, steps: number, checkin: number, streak: number } }}
  */
 function score(d) {
@@ -44,8 +44,9 @@ function score(d) {
   const detail = {
     plan: ticked * POINTS.tick - swapped * (POINTS.tick - POINTS.swap),
     bonus: total > 0 && ticked >= total ? POINTS.planDone : 0,
-    water: Math.round(POINTS.water * part(d.waterMl, d.waterGoalMl)),
-    steps: Math.round(POINTS.steps * part(d.steps, d.stepGoal)),
+    // Rounded down: full points mean the target was really reached (the streak relies on it).
+    water: Math.floor(POINTS.water * part(d.waterMl, d.waterGoalMl)),
+    steps: Math.floor(POINTS.steps * part(d.steps, d.stepGoal)),
     checkin: d.checkedIn ? POINTS.checkin : 0,
     streak: 0,
   };

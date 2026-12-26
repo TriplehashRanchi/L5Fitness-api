@@ -134,44 +134,26 @@ test('join, one photo a day, results only when it is over', async () => {
   await invoke(c.remove, 'admin', { params });
 });
 
-test('everyone who joined sees the photos, and can report one or block its member', async () => {
+test('nobody else in the event sees a member\'s photos or days while it is on', async () => {
   const id = await make();
   const params = { id };
-  const see = async (who, q) => invoke(c.feed, who, { params, query: q });
-  await assert.rejects(see('m1'), { code: 'NOT_JOINED' });
-  for (const who of ['m1', 'm2', 'm3', 'm4']) await invoke(c.join, who, { params });
-  await query('update events set starts_on = starts_on - 30 where id = $1', [id]);
-  for (const who of ['m2', 'm3', 'm4']) await add(who, id);
-  let feed = await see('m1');
-  assert.deepEqual(feed.photos.map((p) => p.name), ['Chitra', 'Biju'], 'newest first, without the hidden member');
-  assert.equal(JSON.stringify(feed.photos).includes('"m2"'), false);
-  assert.deepEqual(Object.keys(feed.photos[0]).sort(), ['count', 'createdAt', 'day', 'id', 'image', 'mine', 'name', 'url']);
-  assert.deepEqual((await see('m4')).photos.map((p) => p.mine), [true, false, false], 'they see their own');
-  assert.equal((await invoke(c.detail, 'm1', { params })).event.peopleToday, 3);
+  for (const who of ['m1', 'm3']) await invoke(c.join, who, { params });
+  await add('m3', id);
+  const mine = await invoke(c.detail, 'm1', { params });
+  assert.deepEqual([mine.entries, mine.results, mine.event.peopleToday], [[], null, 1]);
+  assert.equal(JSON.stringify(mine).includes('Chitra'), false);
+  assert.deepEqual((await invoke(c.feed, 'm1', { params })).photos, [], 'older app builds get no photos either');
 
-  const [chitra, biju] = feed.photos;
-  const act = (fn, who, pid, body) => invoke(fn, who, { params: { pid }, body });
-  await assert.rejects(act(c.reportPhoto, 'm2', biju.id, { reason: 'spam' }), { code: 'NOT_FOUND' }, 'their own');
-  await assert.rejects(act(c.reportPhoto, 'm1', biju.id, { reason: 'x' }), { code: 'INVALID_VALUE' });
-  await act(c.reportPhoto, 'm1', biju.id, { reason: 'spam' });
-  assert.deepEqual((await see('m1')).photos.map((p) => p.name), ['Chitra']);
-  assert.equal((await see('m3')).photos.length, 2, 'others still see it');
-  const [report] = (await invoke(c.adminDetail, 'admin', { params })).reports;
-  assert.deepEqual([report.memberId, report.reasons, report.people], ['m2', ['spam'], 1]);
-  assert.equal((await invoke(c.list, 'admin')).events.find((e) => e.id === id).reports, 1);
-  await invoke(c.keepPhoto, 'admin', { params: { id, pid: biju.id } });
+  // A photo reported from an older build still reaches the admin.
+  const { rows: [{ pid }] } = await query("select upload_id as pid from event_entries where event_id = $1 and member_id = 'm3'", [id]);
+  const report = (who, reason) => invoke(c.reportPhoto, who, { params: { pid }, body: { reason } });
+  await assert.rejects(report('m3', 'spam'), { code: 'NOT_FOUND' }, 'their own');
+  await assert.rejects(report('m1', 'x'), { code: 'INVALID_VALUE' });
+  await report('m1', 'spam');
+  const [reported] = (await invoke(c.adminDetail, 'admin', { params })).reports;
+  assert.deepEqual([reported.memberId, reported.reasons, reported.people], ['m3', ['spam'], 1]);
+  await invoke(c.keepPhoto, 'admin', { params: { id, pid } });
   assert.equal((await invoke(c.adminDetail, 'admin', { params })).reports.length, 0);
-  await act(c.blockOwner, 'm1', chitra.id);
-  assert.equal((await see('m1')).photos.length, 0);
-  await query('delete from member_blocks');
-  await invoke(c.leave, 'm1', { params });
-  await assert.rejects(act(c.reportPhoto, 'm1', chitra.id, { reason: 'spam' }), { code: 'NOT_FOUND' }, 'not in it');
-
-  await past('m2', id, Array.from({ length: 24 }, (_, i) => i + 1));
-  const first = await see('m3');
-  const second = await see('m3', { before: first.photos.at(-1).id });
-  assert.deepEqual([first.photos.length, first.hasMore, second.photos.length, second.hasMore], [20, true, 6, false]);
-  assert.equal(new Set([...first.photos, ...second.photos].map((p) => p.id)).size, 26);
   await query('delete from events');
 });
 

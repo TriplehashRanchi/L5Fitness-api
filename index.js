@@ -12,6 +12,7 @@ const realtime = require('./services/realtime');
 const rules = require('./services/rules');
 const reminders = require('./services/reminders');
 const aiPlanner = require('./services/ai-planner');
+const calories = require('./services/calories');
 const cleanup = require('./services/cleanup');
 const points = require('./services/points');
 const events = require('./services/events');
@@ -57,6 +58,8 @@ rules.start();
 reminders.start();
 // L5 Coach writes the day's meals and workout for members each morning (their own time).
 aiPlanner.start();
+// Calories: photos get theirs, each day is closed after the member's midnight, and a day after eating over is lighter.
+calories.start();
 // Unused photos and old retry keys are cleared every few hours.
 cleanup.start();
 // Points for today and yesterday every half hour; on Monday, last week's leaderboard results.

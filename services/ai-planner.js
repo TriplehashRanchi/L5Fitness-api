@@ -31,6 +31,7 @@ const consents = require('../models/consent.model');
 const foods = require('../models/food.model');
 const diet = require('../models/diet.model');
 const measurements = require('../models/measurement.model');
+const coaching = require('../models/coaching.model');
 const wellbeing = require('./wellbeing');
 const { NAMES } = require('./language');
 
@@ -301,7 +302,7 @@ function pastLines(past) {
 }
 
 /** Everything about this person for one day's plan (a re-plan from chat), as plain lines. */
-async function context(member, day, { reason = null, keep = [] } = {}) {
+async function context(member, day, { reason = null, keep = [], balance = null, current = null } = {}) {
   const data = await load(member.id, day);
   data.strainedNow = strained(data.hardDays, false);
   const [past, recent, checkin, told, reading] = await Promise.all([
@@ -315,7 +316,11 @@ async function context(member, day, { reason = null, keep = [] } = {}) {
   const lines = [`Date: ${day} (${weekday(day)})`, ...aboutLines(member, day, data, { age, reading, trend: null, told })];
   if (reason) lines.push(`TODAY THEY TOLD L5 COACH: "${reason}". Re-plan the rest of today around this.`);
   if (keep.length) lines.push(`Already eaten today (keep, do not plan again): ${keep.map((i) => `${i.mealSlot}: ${i.title}${i.calories ? ` (${i.calories} kcal)` : ''}`).join('; ')}. Plan only the remaining meals and subtract these calories.`);
-  const aim = dayTargets(data.p, data.goal, { age, paused: !!data.pause, reason });
+  const usual = dayTargets(data.p, data.goal, { age, paused: !!data.pause, reason });
+  // A lighter day after eating over (services/calories.js): its own total, already checked against the safe limits.
+  const aim = balance ? { kcal: balance.kcal, protein: usual?.protein ?? balance.protein ?? null, why: `a lighter day: usually ${balance.base} kcal` } : usual;
+  if (balance) lines.push(lighterLine(balance));
+  if (current) lines.push(current);
   if (aim) lines.push(`TODAY'S TOTAL (all meals together, eaten ones included): ${aim.kcal} kcal${aim.protein ? ` and ${aim.protein} g protein` : ''} (${aim.why}). Size the portions so the meals add up to this, within 5%.`);
   if (checkin) lines.push(`Check-in ${checkin.day}: ${[checkin.sleepHours != null ? `slept ${checkin.sleepHours} h` : null, checkin.sleepQuality ? `sleep quality ${checkin.sleepQuality}/5` : null, checkin.energy ? `energy ${checkin.energy}/5` : null, checkin.hunger ? `hunger ${checkin.hunger}/5` : null, checkin.stress ? `stress ${checkin.stress}/5` : null, checkin.alcoholDrinks ? `${checkin.alcoholDrinks} alcoholic drinks in the last 24 h (extra water, no hard training today)` : null].filter(Boolean).join(', ')}`);
   lines.push(...pastLines(past));
@@ -324,6 +329,15 @@ async function context(member, day, { reason = null, keep = [] } = {}) {
   }
   return { text: lines.join('\n'), aim, home: data.p.goesToGym === false };
 }
+
+/** What a lighter day means for the food and the training. The numbers are decided in code. */
+const lighterLine = (b) => `A LIGHTER DAY: yesterday they ate about ${b.eaten} kcal, ${b.over} more than their usual ${b.base}. Today is ${b.kcal} kcal to even it out.
+- Food: keep every meal (never skip one) and keep protein as planned. Save the calories on oil, ghee, fried food, sweets, sugary drinks and the size of the rice or roti; fill the plate with vegetables, dal, curd, salad and fruit so they are not hungry.
+- Training: keep today's planned session and its muscles, and add 10 to 15 minutes of easy walking or cycling at the end. On a rest day, a 20 to 30 minute easy walk. Never a punishing or much longer session.
+- summary: one short, kind line about today. Never blame, never the words cheat, guilt or burn off.`;
+
+/** The day as it is planned now, for the model to adjust instead of starting again. */
+const currentPlan = (items, workout) => `TODAY AS PLANNED NOW (adjust this; keep the dishes that fit): ${items.map((i) => `${i.mealSlot}: ${i.title}${i.details ? ` (${i.details})` : ''}${i.calories ? `, ${i.calories} kcal` : ''}`).join('; ')}. Workout: ${workout ? `${workout.title}, ${workout.durationMin} min\n${workout.instructions}` : 'rest day'}`;
 
 // ── Writing the plan ─────────────────────────────────────────────────────────────────────────
 
@@ -544,11 +558,15 @@ async function draft(text, fix = null) {
 
 /**
  * Writes one member's plan for one day. With `reason` (from chat) the rest of today is re-planned around it.
- * `dryRun` returns the plan without saving or notifying. Returns { status, plan?, reason? }.
+ * `balance` ({ kcal, base, eaten, over }) makes it a lighter day after eating over: the plan as it stands is adjusted
+ * to that total, and one that misses it by more than 12% is refused. `dryRun` returns the plan without saving or
+ * notifying. Returns { status, plan?, reason? }.
  */
-async function planMember(member, day, { reason = null, replace = false, notify = true, dryRun = false } = {}) {
-  const keep = replace ? (await diet.itemsForDay(member.id, day)).filter((i) => i.done) : [];
-  const { text, aim, home } = await context(member, day, { reason, keep });
+async function planMember(member, day, { reason = null, replace = false, notify = true, dryRun = false, balance = null } = {}) {
+  const now = replace ? await diet.itemsForDay(member.id, day) : [];
+  const keep = now.filter((i) => i.done);
+  const training = balance ? await coaching.trainingFor(member.id, day) : null;
+  const { text, aim, home } = await context(member, day, { reason, keep, balance, current: balance ? currentPlan(now, training) : null });
   const minMeals = keep.length ? 1 : 3;
   const eaten = keep.reduce((n, i) => n + (i.calories ?? 0), 0);
   const total = (p) => eaten + p.meals.reduce((n, m) => n + m.calories, 0);
@@ -564,12 +582,18 @@ async function planMember(member, day, { reason = null, replace = false, notify 
     const second = sanitize(await draft(text, fixes.join('\n')), { minMeals, language });
     if (wrongPlace(plan) !== wrongPlace(second) ? wrongPlace(plan) : miss(second) <= miss(plan)) plan = second;
   }
+  if (balance) {
+    if (miss(plan) > aim.kcal * 0.12) throw new Error(`the lighter day came to ${total(plan)} kcal instead of ${aim.kcal}`);
+    if (wrongPlace(plan) || !plan.workout) plan = { ...plan, workout: training };
+    // Never a much longer session to make up for food.
+    else plan.workout.durationMin = Math.min(plan.workout.durationMin, training ? training.durationMin + 20 : 40);
+  }
   if (dryRun) return { status: 'done', plan, context: text, aim, total: total(plan) };
   if (!(await planner.writePlan({ memberId: member.id, day, meals: plan.meals, workout: plan.workout, replace }))) {
     await planner.record({ memberId: member.id, day, status: 'skipped', reason: 'Planned by someone else at the same time' });
     return { status: 'skipped', plan };
   }
-  await planner.record({ memberId: member.id, day, status: 'done', reason, summary: plan.summary, model: MODEL, replan: !!reason });
+  await planner.record({ memberId: member.id, day, status: 'done', reason: reason ?? (balance ? `Ate ${balance.over} kcal over the day before` : null), summary: plan.summary, model: MODEL, replan: !!reason });
   if (notify) {
     notifyMember.aiPlanReady(member.id, plan.summary, !!reason);
   }
@@ -892,7 +916,14 @@ async function replan(memberId, day, reason, { lasting = false } = {}) {
   const why = String(reason).slice(0, 280);
   // Saved first: the month job sees the new problem (it changes the fingerprint) and rewrites from tomorrow.
   if (lasting) await planner.addNote(memberId, why);
-  const done = await planMember(member, day, { reason: why, replace: true, notify: false });
+  // A lighter day stays lighter when it is re-planned, except for someone unwell: they eat normally.
+  const calories = require('./calories');
+  let balance = await calories.balanceFor(memberId, day);
+  if (balance && UNWELL.test(why)) {
+    await require('../models/calorie.model').undoNext(memberId, addDays(day, -1));
+    balance = null;
+  }
+  const done = await planMember(member, day, { reason: why, replace: true, notify: false, balance });
   return {
     ok: true,
     summary: done.plan.summary,
@@ -1010,6 +1041,6 @@ function start() {
 }
 
 module.exports = {
-  AUTHOR, MODEL, CYCLE_DAYS, dayTargets, aiPlansFor, isOn, planAccess, localNow, addDays, context, sanitize, sanitizeMonth, expand,
+  AUTHOR, MODEL, CYCLE_DAYS, load, ageOn, dayTargets, aiPlansFor, isOn, planAccess, localNow, addDays, context, sanitize, sanitizeMonth, expand,
   planInputs, fingerprint, whatChanged, due, offTarget, trainingIssues, workoutText, planMember, planMonth, needsGym, replan, rewrite, run, start, monthTargets, addAdvice, habitLines, weightTrend, SCHEMA, MONTH_SCHEMA, PLANNER, MONTH_PLANNER,
 };

@@ -6,7 +6,7 @@
 const family = require('../models/family.model');
 const members = require('../models/member.model');
 const progress = require('../services/progress');
-const badges = require('../services/badges');
+const streak = require('../services/streak');
 const db = require('../services/db');
 const { fromRequest, fill } = require('../services/language');
 const { HttpError } = require('../middleware/errors');
@@ -23,12 +23,8 @@ async function verifiedEmail(userId) {
 /** What one person chose to show: agreed actions done this week, and their streak. Nothing about their body or health. */
 async function summaryOf(memberId, today) {
   const week = await progress.weekCard(memberId, progress.mondayOf(today), today);
-  const days = await db.query(
-    `select distinct d::text as day from (select local_day d from meals where user_id = $1 union select local_day from water_logs where user_id = $1
-       union select local_day from workout_logs where user_id = $1 union select local_day from daily_checkins where member_id = $1) x where d <= $2 and d >= $2::date - 60`,
-    [memberId, today]
-  );
-  return { agreed: week.agreed, streak: badges.streakOf(days.rows.map((r) => r.day), today) };
+  const days = await streak.daysDone(memberId, today);
+  return { agreed: week.agreed, streak: streak.streakOf(days, today) };
 }
 
 /** GET /me/family?today= → their family, the others in it (with a summary only for those who chose to show one), and invitations waiting for them */

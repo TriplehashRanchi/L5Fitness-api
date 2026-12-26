@@ -2,8 +2,7 @@
  * Events the admin starts ("Eat a salad every day" for 3 months). Members join from Home and add one photo
  * a day; when it is over, those who took part see who did it on the most days.
  *
- * Photos go through POST /uploads like meal photos. Everyone who joined sees each other's photos, day by day, and
- * can report a photo or block its member. The standings open only once the event is over.
+ * Photos go through POST /uploads like meal photos. Only the member and the team see them. The standings open only once the event is over.
  */
 const crypto = require('node:crypto');
 
@@ -18,7 +17,6 @@ const { isUuid, readDay, addDays } = require('./validate');
 
 /** How long the results stay on Home. */
 const RESULT_DAYS = 14;
-const FEED_PAGE = 20;
 const MAX_DAYS = 366;
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const MAX_IMAGE = 5 * 1024 * 1024;
@@ -63,13 +61,10 @@ async function detail(req, res) {
   res.json(await detailFor(req.user.id, req.params.id));
 }
 
-/** GET /me/events/:id/feed?before=: everyone's photos, for those who joined (after the end too). */
+/** GET /me/events/:id/feed: photos are no longer shown to others. Kept, always empty, for app builds that still ask. */
 async function feed(req, res) {
-  const { id } = await load(req.params.id);
-  if (!(await events.isIn(id, req.user.id))) throw new HttpError(409, 'NOT_JOINED', 'Join this event first.');
-  const { rows, hasMore } = await events.feed(id, req.user.id, { before: isUuid(req.query.before) ? req.query.before : null, limit: FEED_PAGE });
-  res.set('Cache-Control', 'no-store');
-  res.json({ today: await progress.gymToday(), photos: await Promise.all(rows.map(async ({ key, ...p }) => ({ ...p, url: await storage.signDownload(key) }))), hasMore });
+  await load(req.params.id);
+  res.json({ today: await progress.gymToday(), photos: [], hasMore: false });
 }
 
 /** The member behind someone else's photo in an event the one asking is in. */

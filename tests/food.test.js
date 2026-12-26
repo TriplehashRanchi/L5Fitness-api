@@ -175,16 +175,17 @@ test('what was eaten, from words: library foods keep library numbers, others get
   const client = { responses: { create: async (args) => {
     seen.push(args);
     return { output_text: JSON.stringify({ items: [
-      { slug: 'idli', portionId: 'each', name: 'x', unit: 'each', count: 2, kcal: [1, 2], protein: [1, 2] },
-      { slug: null, portionId: null, name: ' Pani  puri ', unit: 'plate', count: 1.3, kcal: [250, 180], protein: [4, 4] },
-      { slug: 'idli', portionId: 'bucket', name: 'Idli bucket', unit: 'plate', count: 1, kcal: [90000, 100], protein: [2, 3] },
-      { slug: null, portionId: null, name: 'Bad', unit: 'plate', count: 1, kcal: ['x', 1], protein: [2, 3] },
+      { slug: 'idli', portionId: 'each', name: 'x', unit: 'each', count: 2, grams: 40, kcalPer100g: 1, proteinPer100g: 1, confidence: 'low' },
+      { slug: null, portionId: null, name: ' Pani  puri ', unit: 'plate', count: 1.3, grams: 150, kcalPer100g: 140, proteinPer100g: 3, confidence: 'medium' },
+      { slug: 'idli', portionId: 'bucket', name: 'Idli bucket', unit: 'plate', count: 1, grams: 90000, kcalPer100g: 5000, proteinPer100g: 90, confidence: 'high' },
+      { slug: null, portionId: null, name: 'Bad', unit: 'plate', count: 1, grams: 'x', kcalPer100g: 100, proteinPer100g: 3, confidence: 'high' },
     ] }) };
   } } };
   const items = await vision.analyze({ client, model: 'm', text: '2 idli and pani puri', library });
   assert.deepEqual(items.map((i) => [i.foodId, i.name, i.unit, i.count]), [[by.idli.id, 'Idli', 'each', 2], [null, 'Pani puri', 'plate', 1.5], [null, 'Idli bucket', 'plate', 1]]);
   assert.deepEqual(items[0].kcal, by.idli.portions.find((p) => p.id === 'each').kcal);
-  assert.deepEqual(items[1].kcal, [180, 250]);
+  assert.deepEqual(items[1].kcal, [179, 241], '150 g at 140 kcal per 100 g, give or take 15%');
+  assert.deepEqual(items.map((i) => !!i.unsure), [true, false, false]);
   assert.ok(items[1].protein[0] < items[1].protein[1], 'never one exact number');
   assert.equal(items[2].kcal[1], 3000);
   assert.equal(seen[0].input[0].content.length, 1, 'no picture when there is only text');
